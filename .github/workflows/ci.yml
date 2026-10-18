@@ -1,0 +1,72 @@
+# TASK-005 decision 10: on every push — flutter analyze, all tests,
+# unsigned debug APK builds for the three ABIs.
+#
+# The crypto FFI artifacts are consumed through tool/fetch_ffi.sh from a
+# quietly-crypto checkout pinned to the commit recorded in tool/ffi.lock; the
+# hash in ffi.lock is re-verified after the fetch so a stale artifact fails the
+# build instead of shipping silently (ffi/README consumption contract).
+name: client-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned quietly-crypto commit
+        id: pins
+        run: |
+          echo "commit=$(sed -n 's/^crypto_commit: //p' tool/ffi.lock)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install pinned NDK (r28c — quietly-crypto Makefile)
+        run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.5" "openjdk;17" </dev/null
+
+      - name: Build quietly-crypto for Android (three ABIs)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: |
+          git clone https://github.com/quietly-messenger/quietly-crypto ci-crypto
+          ( cd ci-crypto && git checkout "${{ steps.pins.outputs.commit }}" && make build-android && make android-check )
+
+      - name: Consume FFI artifacts (records/verifies provenance)
+        run: CRYPTO_DIR=ci-crypto tool/fetch_ffi.sh
+      - name: ffi.lock must match the consumed artifacts
+        run: |
+          git diff --exit-code -- tool/ffi.lock android/app/src/main/jniLibs || {
+            echo "::error::consumed artifacts differ from tool/ffi.lock — re-run tool/fetch_ffi.sh locally"; exit 1; }
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze --fatal-infos
+      - run: flutter test
+
+      - name: Unsigned debug APKs (three ABIs)
+        run: flutter build apk --debug --split-per-abi
+
+      - name: 16 KB alignment of shipped .so files
+        run: tool/check_alignment.sh $(find build/app/intermediates -name libquietly_crypto.so 2>/dev/null)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-apks
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error

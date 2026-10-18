@@ -1,0 +1,19 @@
+# Quietly FFI consumption (TASK-005 decision 3)
+#
+# tool/fetch_ffi.sh copies the prebuilt crypto library for every Android ABI
+# from either a local `quietly-crypto` build or an unpacked TASK-004 artifact
+# into android/app/src/main/jniLibs/<abi>/libquietly_crypto.so, and records the
+# crypto commit the artifacts were built from (plus the consumed version) here.
+#
+# Maintained by: `tool/fetch_ffi.sh` (hand edits lost on the next run).
+# The values are hashed as a sanity check: changing the artifact without
+# updating this file makes the build noisy instead of silently stale.
+
+# `git rev-parse HEAD` of quietly-crypto at build time (dist/android/COMMIT).
+crypto_commit: ec5050421d766ec6368e82239657c0d85b338283
+
+# `quietly_version` reported by the consumed library.
+library_version: 0.1.0
+
+# SHA-256 of the consumed arm64-v8a artifact, as an integrity cross-check.
+sha256_arm64: 7137222ab01909c131165343af8711f77520ec50c65f0b45a9ee165ac1970a59

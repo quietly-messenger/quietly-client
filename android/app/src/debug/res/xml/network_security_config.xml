@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEBUG ONLY (TASK-005 decision 9):
+     - cleartext to the host from the emulator (10.0.2.2) and localhost, so
+       "Client development against a local server" (quietly-server README R3),
+     - trust for user-installed CA certificates so a debug build may trust
+       `make dev-cert` (TASK-004 R3). Never trust user certs in production.
+     This file lives under src/debug and is never part of release builds. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+            <certificates src="user"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

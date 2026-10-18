@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version: "1.27.2"
 
       - uses: android-actions/setup-android@v3
 
@@ -40,7 +40,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
         run: |
           git clone https://github.com/quietly-messenger/quietly-crypto ci-crypto
-          ( cd ci-crypto && git checkout "${{ steps.pins.outputs.commit }}" && make build-android && make android-check )
+          ( cd ci-crypto && git checkout "${{ steps.pins.outputs.commit }}" && make build-android && make android-check && make build-linux )
 
       - name: Consume FFI artifacts (records/verifies provenance)
         run: CRYPTO_DIR=ci-crypto tool/fetch_ffi.sh
@@ -57,7 +57,9 @@ jobs:
 
       - run: flutter pub get
       - run: flutter analyze --fatal-infos
-      - run: flutter test
+      # Runs the whole suite with FFI_LIBRARY set: the host roundtrip tests
+      # exercise the real library through the real isolate plumbing.
+      - run: CRYPTO_DIR=ci-crypto tool/test_ffi.sh
 
       - name: Unsigned debug APKs (three ABIs)
         run: flutter build apk --debug --split-per-abi

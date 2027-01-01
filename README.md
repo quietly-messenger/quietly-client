@@ -17,7 +17,8 @@ for every platform, a command-line client, and a Compose Multiplatform app for d
   account is gone, by design (PROTOCOL.md §2.1).
 - **Contacts:** add someone by username. Their devices' identity keys are pinned on first contact
   (trust on first use). Compare the safety number in person to rule out a man in the middle. If a
-  contact's keys change later, sending to that device stops until you approve the new keys.
+  contact's keys change later, or a device appears that you have not seen before, nothing is sent to
+  that device until you approve it. Pins are never forgotten, even for removed devices.
 - **Messages:** X3DH on first contact, then the Double Ratchet, size-padded to the §16.1 buckets and
   wrapped in sealed sender, so the server never learns who sent a message. Messages arrive live over
   the WebSocket and from the offline queue.
@@ -75,7 +76,8 @@ quietly chat
 ```
 
 In `chat`: `/add bob`, then type to send. `/verify bob` shows the safety numbers to compare,
-`/help` lists the rest. Profiles live in `$XDG_DATA_HOME/quietly/<profile>.qstate` (Linux) or
+`/help` lists the rest. If a registration was interrupted, `quietly chat` finishes it when the
+server did create the account; `quietly delete-profile` removes a profile you no longer want. Profiles live in `$XDG_DATA_HOME/quietly/<profile>.qstate` (Linux) or
 `~/.quietly/` (elsewhere); `--profile name` keeps several.
 
 ### Desktop and Android
@@ -107,9 +109,19 @@ Use a throwaway local server: the tests register accounts.
   a server that re-queues an old blob cannot fork a session.
 - **Keys at rest:** the profile is encrypted; on desktop the file and its folder are owner-only and
   symlinks are refused; on Android it sits in app-private storage and is excluded from backups.
-- **Transport:** https only, no redirects followed, every response size-capped and version-checked,
-  and every value that ends up in a URL path is validated first.
-- **Display:** message text is stripped of control and bidi-override characters before display.
+- **Transport:** TLS 1.3 only (the JDK HttpClient on desktop, OkHttp on Android; Ktor's CIO engine is
+  not used because it stops at TLS 1.2), no redirects followed, every response size-capped and
+  version-checked, and every value that ends up in a URL path is validated first.
+- **Sessions:** each contact device keeps its current session and a few earlier ones, and incoming
+  messages are tried against all of them, so two people who write to each other at the same moment
+  still end up with a working conversation.
+- **Abuse:** unsolicited first messages can cost at most a bounded number of directory lookups per
+  hour; messages whose sender cannot be checked right now are kept locally and retried instead of
+  blocking the queue. Unknown senders are capped in number and in stored messages.
+- **One process per profile:** the profile is locked while open, so the CLI and the desktop app
+  cannot run on the same profile at once and overwrite each other's keys.
+- **Display:** message text is stripped of control, bidi-override and invisible characters, and the
+  CLI indents continuation lines so a message cannot fake a line from another sender.
 
 ## Known limits
 
@@ -117,6 +129,9 @@ Use a throwaway local server: the tests register accounts.
   so a restart starts new sessions. The client recovers automatically (see `session_reset` in
   `QuietlyClient`), but a message that arrives for a lost session is dropped and the sender is asked
   to resend. Session export/import in quietly-crypto would fix this properly.
+- **History lives in the profile file.** The whole profile is re-encrypted on every change, so history
+  is capped (5000 messages, 4 million characters). A real message store (per-conversation files or
+  SQLCipher) is the next step.
 - **One device per account.** Linking a second device (`POST /v1/devices`) is not implemented, and
   messages are not synced to your own other devices.
 - **No push.** Messages arrive while the app is open (WebSocket) or on the next start. UnifiedPush

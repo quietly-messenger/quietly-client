@@ -30,19 +30,27 @@ class EncryptedProfileStoreTest {
         assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(path.parent)))
         val raw = path.readBytes().decodeToString()
         check(!raw.contains("alice")) { "profile must not be stored in the clear" }
+        // Only one open instance per profile.
+        assertFailsWith<ProfileInUseException> { EncryptedProfileStore(JvmProfileFile(path), crypto, fast).unlock("correct horse".toCharArray()) }
+        store.lock()
 
         val reopened = EncryptedProfileStore(JvmProfileFile(path), crypto, fast)
         assertEquals("alice", reopened.unlock("correct horse".toCharArray()).username)
         reopened.save(state().copy(username = "alice2"))
-        assertEquals("alice2", EncryptedProfileStore(JvmProfileFile(path), crypto).unlock("correct horse".toCharArray()).username)
+        reopened.lock()
+        val third = EncryptedProfileStore(JvmProfileFile(path), crypto)
+        assertEquals("alice2", third.unlock("correct horse".toCharArray()).username)
+        third.lock()
 
         assertFailsWith<WrongPassphraseException> { EncryptedProfileStore(JvmProfileFile(path), crypto).unlock("wrong horse".toCharArray()) }
+        // A failed unlock must not keep the lock.
+        EncryptedProfileStore(JvmProfileFile(path), crypto).apply { unlock("correct horse".toCharArray()); lock() }
     }
 
     @Test
     fun tamperedHeaderAndWeakParamsAreRefused() {
         val path = Files.createTempDirectory("qstate").resolve("p.qstate")
-        EncryptedProfileStore(JvmProfileFile(path), crypto, fast).create("correct horse".toCharArray(), state())
+        EncryptedProfileStore(JvmProfileFile(path), crypto, fast).apply { create("correct horse".toCharArray(), state()); lock() }
         val good = path.readBytes()
 
         val bumped = good.copyOf().also { it[7] = (it[7] + 1).toByte() } // time parameter changed
@@ -59,6 +67,28 @@ class EncryptedProfileStoreTest {
 
         path.writeBytes(good.copyOf(20))
         assertFailsWith<WrongPassphraseException> { EncryptedProfileStore(JvmProfileFile(path), crypto).unlock("correct horse".toCharArray()) }
+    }
+
+    /** Audit C1: a lock that lands in the middle of a save must not produce a zero-key profile. */
+    @Test
+    fun lockDuringSaveCannotZeroTheKey() {
+        val path = Files.createTempDirectory("qstate").resolve("p.qstate")
+        val slow = object : org.quietly.client.crypto.QuietlyCrypto by crypto {
+            override fun aeadSealRandom(key: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray {
+                Thread.sleep(300)
+                return crypto.aeadSealRandom(key, plaintext, aad)
+            }
+        }
+        val store = EncryptedProfileStore(JvmProfileFile(path), slow, fast)
+        store.create("correct horse".toCharArray(), state())
+        val saver = Thread { store.save(state().copy(username = "during")) }
+        saver.start()
+        Thread.sleep(100) // the save is now inside aeadSealRandom
+        store.lock()
+        saver.join()
+        assertEquals("during", EncryptedProfileStore(JvmProfileFile(path), crypto).unlock("correct horse".toCharArray()).username)
+        val sealed = path.readBytes().copyOfRange(29, path.readBytes().size)
+        assertEquals(null, crypto.aeadOpenRandom(ByteArray(32), sealed, path.readBytes().copyOf(29)))
     }
 
     @Test

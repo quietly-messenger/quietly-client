@@ -9,11 +9,24 @@ import org.quietly.client.crypto.wipe
 interface ProfileFile {
     fun exists(): Boolean
     fun read(): ByteArray
-    /** Replaces the file atomically, readable only by the current user. */
+    /** Replaces the file atomically and durably, readable only by the current user. */
     fun writeAtomically(bytes: ByteArray)
+
+    /**
+     * Takes an exclusive, cross-process lock on the profile for as long as it is open, so two
+     * running clients (say the CLI and the desktop app) never ack each other's messages or
+     * overwrite each other's keys. Returns false if another process holds it.
+     */
+    fun acquireExclusive(): Boolean
+    fun releaseExclusive()
+
+    /** Deletes the profile (used for an abandoned, never-completed registration). */
+    fun delete()
 }
 
 class WrongPassphraseException : Exception("wrong passphrase or damaged profile")
+
+class ProfileInUseException : Exception("this profile is already open in another Quietly window or process")
 
 /**
  * Stores [ProfileState] encrypted at rest under a passphrase.
@@ -34,7 +47,9 @@ class EncryptedProfileStore(
         companion object {
             val DEFAULT = KdfParams(time = 3, memoryKiB = 64 * 1024, threads = 1)
             val MIN = KdfParams(time = 1, memoryKiB = 16 * 1024, threads = 1)
-            val MAX = KdfParams(time = 10, memoryKiB = 1024 * 1024, threads = 8)
+            // 256 MiB: enough headroom for stronger settings, small enough that a crafted
+            // header cannot exhaust a phone's memory at unlock.
+            val MAX = KdfParams(time = 10, memoryKiB = 256 * 1024, threads = 8)
         }
     }
 
@@ -47,8 +62,10 @@ class EncryptedProfileStore(
     fun exists() = file.exists()
 
     /** Creates a new profile file under [passphrase]. */
+    @kotlin.jvm.Synchronized
     fun create(passphrase: CharArray, state: ProfileState) {
         require(passphrase.size >= MIN_PASSPHRASE) { "passphrase must be at least $MIN_PASSPHRASE characters" }
+        holdLock()
         val salt = crypto.randomBytes(SALT_SIZE)
         val header = header(params, salt)
         unlocked?.key?.wipe()
@@ -57,7 +74,18 @@ class EncryptedProfileStore(
     }
 
     /** Decrypts the profile. Throws [WrongPassphraseException] if it does not authenticate. */
+    @kotlin.jvm.Synchronized
     fun unlock(passphrase: CharArray): ProfileState {
+        holdLock()
+        try {
+            return unlockLocked(passphrase)
+        } catch (e: Exception) {
+            if (unlocked == null) releaseLock()
+            throw e
+        }
+    }
+
+    private fun unlockLocked(passphrase: CharArray): ProfileState {
         val bytes = file.read()
         if (bytes.size < HEADER_SIZE + 24 + 16 || !bytes.copyOfRange(0, 4).contentEquals(MAGIC)) throw WrongPassphraseException()
         val header = bytes.copyOfRange(0, HEADER_SIZE)
@@ -89,18 +117,53 @@ class EncryptedProfileStore(
         return state
     }
 
-    /** Re-encrypts and writes [state] with the key from [create] or [unlock] and a fresh nonce. */
+    /**
+     * Re-encrypts and writes [state] with the key from [create] or [unlock] and a fresh nonce.
+     * Synchronized with [lock], so a lock can never wipe the key in the middle of a save and
+     * leave a profile encrypted under zeros.
+     */
+    @kotlin.jvm.Synchronized
     fun save(state: ProfileState) {
         val u = checkNotNull(unlocked) { "profile is locked" }
         val plain = json.encodeToString(ProfileState.serializer(), state).encodeToByteArray()
-        val sealed = crypto.aeadSealRandom(u.key, plain, u.header)
-        plain.wipe()
-        file.writeAtomically(u.header + sealed)
+        try {
+            if (plain.size > MAX_PLAINTEXT) throw IllegalStateException("profile is too large to save")
+            val sealed = crypto.aeadSealRandom(u.key, plain, u.header)
+            file.writeAtomically(u.header + sealed)
+        } finally {
+            plain.wipe()
+        }
     }
 
+    @kotlin.jvm.Synchronized
     fun lock() {
         unlocked?.key?.wipe()
         unlocked = null
+        releaseLock()
+    }
+
+    /** Removes the profile file. Only for a profile whose registration never completed. */
+    @kotlin.jvm.Synchronized
+    fun deleteProfile() {
+        holdLock()
+        unlocked?.key?.wipe()
+        unlocked = null
+        file.delete()
+        releaseLock()
+    }
+
+    private var locked = false
+
+    private fun holdLock() {
+        if (locked) return
+        if (!file.acquireExclusive()) throw ProfileInUseException()
+        locked = true
+    }
+
+    private fun releaseLock() {
+        if (!locked) return
+        file.releaseExclusive()
+        locked = false
     }
 
     private fun derive(passphrase: CharArray, salt: ByteArray, p: KdfParams): ByteArray {
@@ -117,6 +180,9 @@ class EncryptedProfileStore(
 
     companion object {
         const val MIN_PASSPHRASE = 8
+
+        /** The crypto library refuses inputs over 64 MiB; stay well below. */
+        const val MAX_PLAINTEXT = 48 * 1024 * 1024
         private const val SALT_SIZE = 16
         private const val HEADER_SIZE = 4 + 4 + 4 + 1 + SALT_SIZE
         private val MAGIC = "QST1".encodeToByteArray()

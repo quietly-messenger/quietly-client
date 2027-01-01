@@ -11,12 +11,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.quietly.client.Quietly
 import org.quietly.client.api.AccountRequest
+import org.quietly.client.api.AddressRule
 import org.quietly.client.api.ApiException
 import org.quietly.client.api.BundleResponse
 import org.quietly.client.api.DeliveryTokens
 import org.quietly.client.api.DeviceCredentials
 import org.quietly.client.api.DeviceRegistrationJson
 import org.quietly.client.api.Envelope
+import org.quietly.client.api.HttpsOnly
 import org.quietly.client.api.MessageIds
 import org.quietly.client.api.Pow
 import org.quietly.client.api.PreKeyJson
@@ -204,7 +206,6 @@ class QuietlyClient private constructor(
 
             val provisional = ProfileState(
                 server = api.server.origin,
-                allowInsecureLoopback = api.server.scheme == "http",
                 username = name,
                 userId = "",
                 deviceId = 0,
@@ -310,7 +311,7 @@ class QuietlyClient private constructor(
         fun isRegistered(state: ProfileState) = Encoding.isCanonicalUuid(state.userId) && state.deviceId in 1..65535
 
         /** Reads the server origin stored in a profile, to build the matching [QuietlyApi]. */
-        fun serverOf(state: ProfileState): ServerUrl = ServerUrl.parse(state.server, state.allowInsecureLoopback)
+        fun serverOf(state: ProfileState, rule: AddressRule = HttpsOnly): ServerUrl = ServerUrl.parse(state.server, rule)
     }
 
     // ------------------------------------------------------------------ contacts

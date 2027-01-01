@@ -6,7 +6,10 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import io.ktor.client.engine.HttpClientEngine
+import org.quietly.client.api.AddressRule
 import org.quietly.client.api.HttpEngines
+import org.quietly.client.api.HttpsOnly
+import org.quietly.client.api.ServerUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,14 +19,17 @@ import org.quietly.client.crypto.JnaQuietlyCrypto
 import org.quietly.client.crypto.QuietlyCrypto
 import org.quietly.client.store.JvmProfileFile
 import org.quietly.client.store.ProfileFile
+import java.util.ServiceLoader
+
+/** The `dev-http` module provides a rule for plain HTTP. Only development builds have it on the class path. */
+internal fun desktopAddressRule(): AddressRule = ServiceLoader.load(AddressRule::class.java).firstOrNull() ?: HttpsOnly
 
 private class DesktopPlatform(profile: String) : Platform {
     override val crypto: QuietlyCrypto = JnaQuietlyCrypto.load()
     override val profileFile: ProfileFile = JvmProfileFile(JvmProfileFile.defaultPath(profile))
-    override fun httpEngine(): HttpClientEngine = HttpEngines.create()
+    override fun httpEngine(server: ServerUrl): HttpClientEngine = HttpEngines.create()
 
-    // Development only: lets the desktop app talk plain HTTP to a server on this machine.
-    override val allowsInsecureLoopback = System.getenv("QUIETLY_ALLOW_INSECURE_LOCAL") == "1"
+    override val addressRule = desktopAddressRule()
     override val defaultServer = System.getenv("QUIETLY_SERVER") ?: "https://"
 }
 

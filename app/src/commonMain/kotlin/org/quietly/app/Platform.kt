@@ -1,6 +1,8 @@
 package org.quietly.app
 
 import io.ktor.client.engine.HttpClientEngine
+import org.quietly.client.api.AddressRule
+import org.quietly.client.api.ServerUrl
 import org.quietly.client.crypto.QuietlyCrypto
 import org.quietly.client.store.ProfileFile
 
@@ -8,9 +10,9 @@ import org.quietly.client.store.ProfileFile
 interface Platform {
     val crypto: QuietlyCrypto
     val profileFile: ProfileFile
-    fun httpEngine(): HttpClientEngine
+    fun httpEngine(server: ServerUrl): HttpClientEngine
 
-    /** Desktop development builds may talk plain HTTP to a server on the same machine. */
-    val allowsInsecureLoopback: Boolean
+    /** [HttpsOnly][org.quietly.client.api.HttpsOnly] in every release build. */
+    val addressRule: AddressRule
     val defaultServer: String
 }

@@ -23,7 +23,7 @@ class QuietlyApiTest {
         s.createContext("/") { ex -> ex.use { handler(it) } }
         s.start()
         http = s
-        val url = ServerUrl.parse("http://127.0.0.1:${s.address.port}", allowInsecureLoopback = true)
+        val url = ServerUrl.parse("http://127.0.0.1:${s.address.port}", loopbackHttp)
         return QuietlyApi(url, crypto, HttpEngines.create()) { 1_785_340_800_000 }
     }
 
@@ -144,8 +144,8 @@ class QuietlyApiTest {
         assertEquals("wss://chat.example", ServerUrl.parse("https://chat.example").wsOrigin)
         assertFailsWith<IllegalArgumentException> { ServerUrl.parse("http://chat.example") }
         assertFailsWith<IllegalArgumentException> { ServerUrl.parse("http://localhost:8080") }
-        assertEquals("http://localhost:8080", ServerUrl.parse("http://localhost:8080", allowInsecureLoopback = true).origin)
-        assertFailsWith<IllegalArgumentException> { ServerUrl.parse("http://10.0.0.1:8080", allowInsecureLoopback = true) }
+        assertEquals("http://localhost:8080", ServerUrl.parse("http://localhost:8080", loopbackHttp).origin)
+        assertFailsWith<IllegalArgumentException> { ServerUrl.parse("http://10.0.0.1:8080", loopbackHttp) }
         assertFailsWith<IllegalArgumentException> { ServerUrl.parse("https://user:pw@chat.example") }
         assertFailsWith<IllegalArgumentException> { ServerUrl.parse("https://chat.example/prefix") }
         assertFailsWith<IllegalArgumentException> { ServerUrl.parse("https://chat.example:99999") }

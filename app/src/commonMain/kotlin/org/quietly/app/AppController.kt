@@ -50,7 +50,6 @@ class AppController(private val platform: Platform, private val scope: Coroutine
     private val _state = MutableStateFlow(UiState(screen = if (store.exists()) Screen.Unlock else Screen.Register))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    val allowsInsecureLoopback get() = platform.allowsInsecureLoopback
     val defaultServer get() = platform.defaultServer
 
     fun register(server: String, username: String, pass: CharArray, repeat: CharArray) = work("Creating your account…") {
@@ -59,12 +58,12 @@ class AppController(private val platform: Platform, private val scope: Coroutine
             throw ClientException("the passphrase needs at least ${EncryptedProfileStore.MIN_PASSPHRASE} characters")
         }
         val url = try {
-            ServerUrl.parse(server, platform.allowsInsecureLoopback)
+            ServerUrl.parse(server, platform.addressRule)
         } catch (e: IllegalArgumentException) {
             throw ClientException(e.message ?: "bad server address")
         }
         try {
-            val c = QuietlyClient.register(platform.crypto, QuietlyApi(url, platform.crypto, platform.httpEngine()), store, username, pass)
+            val c = QuietlyClient.register(platform.crypto, QuietlyApi(url, platform.crypto, platform.httpEngine(url)), store, username, pass)
             start(c)
         } catch (e: Exception) {
             // If the server may have created the account, the profile stays; unlocking finishes it.
@@ -78,7 +77,8 @@ class AppController(private val platform: Platform, private val scope: Coroutine
     fun unlock(pass: CharArray) = work("Unlocking…") {
         try {
             val s = store.unlock(pass)
-            val api = QuietlyApi(QuietlyClient.serverOf(s), platform.crypto, platform.httpEngine())
+            val url = QuietlyClient.serverOf(s, platform.addressRule)
+            val api = QuietlyApi(url, platform.crypto, platform.httpEngine(url))
             val c = try {
                 if (QuietlyClient.isRegistered(s)) {
                     QuietlyClient.open(platform.crypto, api, store, s)

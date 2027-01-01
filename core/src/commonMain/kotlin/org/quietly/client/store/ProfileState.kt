@@ -9,7 +9,6 @@ import kotlinx.serialization.Serializable
 data class ProfileState(
     val formatVersion: Int = 1,
     val server: String,
-    val allowInsecureLoopback: Boolean = false,
     val username: String,
     val userId: String,
     val deviceId: Int,

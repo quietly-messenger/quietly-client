@@ -21,5 +21,22 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
+        jvmMain.dependencies {
+            implementation(libs.jna)
+        }
     }
+}
+
+// The JVM tests exercise the real quietly-crypto library, so build it first.
+val nativeDir = rootProject.layout.projectDirectory.dir("native")
+val buildCryptoNative by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds libquietly_crypto with native/build-crypto.sh"
+    workingDir = nativeDir.asFile
+    commandLine("bash", nativeDir.file("build-crypto.sh").asFile.absolutePath)
+}
+
+tasks.named<Test>("jvmTest") {
+    dependsOn(buildCryptoNative)
+    systemProperty("jna.library.path", nativeDir.dir("build").asFile.absolutePath)
 }

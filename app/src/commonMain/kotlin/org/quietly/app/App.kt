@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -136,11 +137,31 @@ private fun RegisterScreen(controller: AppController, state: UiState) {
 @Composable
 private fun UnlockScreen(controller: AppController, state: UiState) {
     var pass by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
     CenteredForm("Unlock Quietly") {
         PassField("Passphrase", pass) { pass = it }
         Busy(state.busy) {
             Button(onClick = { controller.unlock(pass.toCharArray()); pass = "" }, modifier = Modifier.fillMaxWidth()) { Text("Unlock") }
         }
+        TextButton(onClick = { confirmDelete = true }) { Text("Delete this profile…") }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this profile?") },
+            text = {
+                Text(
+                    "This removes the keys stored on this device. The account cannot be used from here again, " +
+                        "and there is no recovery. Use this only for a profile you no longer need or one whose registration failed.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; controller.deleteProfile() }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -195,7 +216,7 @@ private fun ContactList(controller: AppController, state: UiState, modifier: Mod
         state.busy?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(Modifier.fillMaxSize()) {
             items(state.contacts, key = { it.userId }) { c ->
-                val changed = c.devices.any { it.pendingIkDh != null }
+                val changed = c.devices.any { !it.revoked && (it.pendingIkDh != null || !it.approved) }
                 Column(
                     Modifier.fillMaxWidth().clickable { controller.select(c.userId) }.padding(vertical = 10.dp, horizontal = 4.dp),
                 ) {
@@ -203,10 +224,11 @@ private fun ContactList(controller: AppController, state: UiState, modifier: Mod
                         if (c.username.isEmpty()) "Unknown sender" else c.username,
                         fontWeight = if (c.userId == state.selected) FontWeight.Bold else FontWeight.Normal,
                     )
+                    val active = c.devices.filter { !it.revoked }
                     val sub = when {
-                        changed -> "Security keys changed"
+                        changed -> "Needs your approval"
                         c.username.isEmpty() -> c.userId
-                        c.devices.isNotEmpty() && c.devices.all { it.verified } -> "Verified"
+                        active.isNotEmpty() && active.all { it.verified } -> "Verified"
                         else -> "Not verified"
                     }
                     Text(sub, style = MaterialTheme.typography.bodySmall, color = if (changed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -233,18 +255,30 @@ private fun Conversation(controller: AppController, state: UiState, showBack: Bo
             if (contact.username.isNotEmpty()) OutlinedButton(onClick = { showSafety = true }) { Text("Safety number") }
         }
         if (contact.username.isEmpty()) NameUnknown(controller, contact)
-        contact.devices.filter { it.pendingIkDh != null }.forEach { d ->
+        contact.devices.filter { !it.revoked && (it.pendingIkDh != null || !it.approved) }.forEach { d ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("${contact.username}'s device ${d.deviceId} has new security keys. This happens after a reinstall, but it can also mean someone is intercepting. Messages to this device are paused.")
-                    TextButton(onClick = { controller.approveKeys(contact.username, d.deviceId) }) { Text("I checked with them, accept the new keys") }
+                    Text(
+                        if (d.pendingIkDh != null) {
+                            "${contact.username}'s device ${d.deviceId} has new security keys. This happens after a reinstall, " +
+                                "but it can also mean someone is intercepting. Messages to this device are paused."
+                        } else {
+                            "${contact.username} has a new device (${d.deviceId}). If they did not add one, someone may be " +
+                                "listening in. Nothing is sent to it until you approve it."
+                        },
+                    )
+                    if (contact.username.isNotEmpty()) {
+                        TextButton(onClick = { controller.approveKeys(contact.username, d.deviceId) }) {
+                            Text(if (d.pendingIkDh != null) "I checked with them, accept the new keys" else "I checked with them, approve this device")
+                        }
+                    }
                 }
             }
         }
         val listState = rememberLazyListState()
         LaunchedEffect(state.messages.size) { if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.size - 1) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(state.messages, key = { it.localId + it.receivedAtMs }) { m -> Bubble(m) }
+            itemsIndexed(state.messages, key = { i, _ -> i }) { _, m -> Bubble(m) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -286,8 +320,13 @@ private fun Bubble(m: StoredMessage) {
             ),
             modifier = Modifier.widthIn(max = 480.dp),
         ) {
-            // Bodies were sanitized on receipt; sanitize again in case of an older profile.
-            Text(AppContent.sanitizeForDisplay(m.body), Modifier.padding(10.dp))
+            Column(Modifier.padding(10.dp)) {
+                if (m.fromUnapprovedDevice) {
+                    Text("From a new device you have not approved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+                // Bodies were sanitized on receipt; sanitize again in case of an older profile.
+                Text(AppContent.sanitizeForDisplay(m.body))
+            }
         }
     }
 }
@@ -300,7 +339,7 @@ private fun SafetyDialog(controller: AppController, contact: ContactState, close
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Compare these numbers with ${contact.username} in person or over a call. If they match, nobody is in the middle.")
-                contact.devices.filter { it.pendingIkDh == null }.forEach { d ->
+                contact.devices.filter { it.sendable }.forEach { d ->
                     Text("Device ${d.deviceId}${if (d.verified) " (verified)" else ""}", fontWeight = FontWeight.Bold)
                     Text(controller.safetyNumber(contact.username, d.deviceId), fontFamily = FontFamily.Monospace)
                     if (!d.verified) TextButton(onClick = { controller.markVerified(contact.username, d.deviceId) }) { Text("They match") }

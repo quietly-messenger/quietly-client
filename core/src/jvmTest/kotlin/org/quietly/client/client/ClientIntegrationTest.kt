@@ -1,6 +1,6 @@
 package org.quietly.client.client
 
-import io.ktor.client.engine.cio.CIO
+import org.quietly.client.api.HttpEngines
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
@@ -49,7 +49,7 @@ class ClientIntegrationTest {
         server = ServerUrl.parse(url!!, allowInsecureLoopback = true)
     }
 
-    private fun api() = QuietlyApi(server, crypto, CIO.create())
+    private fun api() = QuietlyApi(server, crypto, HttpEngines.create())
     private fun store(name: String) = EncryptedProfileStore(JvmProfileFile(dir.resolve("$name.qstate")), crypto, fastKdf)
     private val pass = "correct horse battery".toCharArray()
 
@@ -184,22 +184,93 @@ class ClientIntegrationTest {
         val bob = register("bob")
         alice.addContact(bob.username)
         alice.sendText(bob.username, "once")
-        val raw = api().let { a ->
-            val creds = org.quietly.client.api.DeviceCredentials(
-                bob.userId, bob.deviceId,
-                fromB64url(store("bob").unlock(pass).identity.sigPriv),
-            )
-            a.fetchMessages(creds).messages.single().also { a.close() }
-        }
+        val raw = api().use { it.fetchMessages(bob.deviceCredentials()).messages.single() }
         bob.processEnvelope(raw)
         bob.processEnvelope(raw) // lost ack: same id again
         assertEquals(1, bob.conversation(alice.userId).size)
 
         // The same sealed blob re-queued under a new id (a replaying server) is dropped too.
-        val token = DeliveryTokens.headerValue(fromB64url(store("bob").unlock(pass).deliveryToken))
-        api().use { it.submitMessage(Recipient(bob.userId, bob.deviceId), fromB64url(raw.sealed), token.encodeToByteArray()) }
+        api().use {
+            val token = fromB64url(it.deliveryToken(bob.userId, bob.deviceId).deliveryToken)
+            it.submitMessage(Recipient(bob.userId, bob.deviceId), fromB64url(raw.sealed), token)
+        }
         bob.syncBacklog()
         assertEquals(1, bob.conversation(alice.userId).size)
+        alice.close()
+        bob.close()
+    }
+
+    /** Audit C2: both sides start a session at the same moment; later messages must still arrive. */
+    @Test
+    fun crossedSessionsConverge() = runBlocking<Unit> {
+        val alice = register("alice")
+        val bob = register("bob")
+        alice.addContact(bob.username)
+        bob.addContact(alice.username)
+        alice.sendText(bob.username, "a1")
+        bob.sendText(alice.username, "b1")
+        alice.syncBacklog()
+        bob.syncBacklog()
+        alice.sendText(bob.username, "a2")
+        bob.sendText(alice.username, "b2")
+        bob.syncBacklog()
+        alice.syncBacklog()
+        alice.sendText(bob.username, "a3")
+        bob.syncBacklog()
+        assertEquals(listOf("a1", "a2", "a3"), bob.conversation(alice.userId).filter { !it.outgoing }.map { it.body })
+        assertEquals(listOf("b1", "b2"), alice.conversation(bob.userId).filter { !it.outgoing }.map { it.body })
+        alice.close()
+        bob.close()
+    }
+
+    /** Audit C3: a device that appears later under a known contact is held for approval. */
+    @Test
+    fun newDeviceUnderKnownContactNeedsApproval() = runBlocking<Unit> {
+        val alice = register("alice")
+        val bob = register("bob")
+        alice.addContact(bob.username)
+        alice.sendText(bob.username, "hi")
+        bob.syncBacklog()
+        alice.markVerified(bob.username, bob.deviceId)
+
+        // Someone (the server, or Bob) registers a second device for Bob and writes from it.
+        val dh = crypto.generateDhKeyPair()
+        val sig = crypto.generateSigningKeyPair()
+        val spk = crypto.generateDhKeyPair()
+        val body = """{"v":"quietly/1","device":{"identity_key_dh":"${Encoding.b64url(dh.publicKey)}",""" +
+            """"identity_key_sig":"${Encoding.b64url(sig.publicKey)}",""" +
+            """"identity_binding":"${Encoding.b64url(crypto.signIdentityBinding(sig.privateKey, dh.publicKey))}",""" +
+            """"signed_prekey":{"id":1,"public_key":"${Encoding.b64url(spk.publicKey)}",""" +
+            """"signature":"${Encoding.b64url(crypto.signSignedPreKey(sig.privateKey, 1u, spk.publicKey))}"},""" +
+            """"one_time_prekeys":[],"delivery_token":"${Encoding.b64url(DeliveryTokens.generate(crypto))}"}}"""
+        val creds = bob.deviceCredentials()
+        val ts = System.currentTimeMillis()
+        val nonce = crypto.authNonce()
+        val signature = crypto.signRequest(creds.sigPriv, "POST", "/v1/devices", ts, nonce, body.encodeToByteArray())
+        val req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(server.origin + "/v1/devices"))
+            .header("Content-Type", "application/json")
+            .header("X-Quietly-Version", "quietly/1")
+            .header("X-Quietly-Device", "${creds.userId}.${creds.deviceId}")
+            .header("X-Quietly-Timestamp", ts.toString())
+            .header("X-Quietly-Nonce", nonce)
+            .header("X-Quietly-Signature", Encoding.b64url(signature))
+            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build()
+        val resp = java.net.http.HttpClient.newHttpClient().send(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+        assertEquals(201, resp.statusCode(), resp.body())
+        val newDeviceId = Regex("\"device_id\":(\\d+)").find(resp.body())!!.groupValues[1].toInt()
+
+        // Alice refreshes Bob: device 2 shows up unapproved, and sending skips it.
+        val events = async { withTimeout(10_000) { alice.events.filterIsInstance<ClientEvent.NewDevice>().first() } }
+        delay(100)
+        alice.addContact(bob.username)
+        assertEquals(newDeviceId, events.await().deviceId)
+        val devs = alice.contacts().single { it.userId == bob.userId }.devices
+        assertTrue(devs.single { it.deviceId == newDeviceId }.approved.not())
+        assertTrue(devs.single { it.deviceId == bob.deviceId }.verified)
+        val sent = async { withTimeout(10_000) { alice.events.filterIsInstance<ClientEvent.MessageSent>().first() } }
+        delay(100)
+        alice.sendText(bob.username, "only to the approved device")
+        assertEquals(1, sent.await().deliveredTo)
         alice.close()
         bob.close()
     }

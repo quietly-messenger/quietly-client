@@ -7,7 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.cio.CIO
+import org.quietly.client.api.HttpEngines
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,7 +22,7 @@ private class AndroidPlatform(filesDir: File) : Platform {
 
     // App-private storage: no other app can read it, and it is excluded from backups (see manifest).
     override val profileFile: ProfileFile = JvmProfileFile(File(filesDir, "profiles/default.qstate").toPath())
-    override fun httpEngine(): HttpClientEngine = CIO.create()
+    override fun httpEngine(): HttpClientEngine = HttpEngines.create()
     override val allowsInsecureLoopback = false
     override val defaultServer = "https://"
 }

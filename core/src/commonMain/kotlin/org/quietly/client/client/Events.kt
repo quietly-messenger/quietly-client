@@ -13,6 +13,9 @@ sealed interface ClientEvent {
     /** The contact restarted and could not read some recent messages from this device; they may need resending. */
     data class PeerCouldNotDecrypt(val username: String, val userId: String) : ClientEvent
 
+    /** A contact has a device you have not approved; nothing is sent to it until you do (audit C3). */
+    data class NewDevice(val username: String, val userId: String, val deviceId: Int) : ClientEvent
+
     /** A first message from an account that is not in the contact list. */
     data class UnknownSender(val userId: String, val deviceId: Int) : ClientEvent
 

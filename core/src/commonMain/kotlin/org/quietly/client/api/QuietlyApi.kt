@@ -257,7 +257,7 @@ class QuietlyApi(
         }
         val retry = resp.headers["Retry-After"]?.toLongOrNull()?.coerceIn(0, 86_400)
         // Server-supplied text is shown to users at most; strip control characters so it cannot spoof a terminal.
-        val cleanMessage = err.message.take(200).filter { it >= ' ' }
+        val cleanMessage = org.quietly.client.text.sanitizeForDisplay(err.message.take(200), keepNewlines = false)
         val cleanCode = err.code.take(64).filter { it.isLetterOrDigit() || it == '_' }
         return ApiException(resp.status.value, cleanCode.ifEmpty { "http_${resp.status.value}" }, cleanMessage, retry)
     }

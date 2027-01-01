@@ -23,8 +23,21 @@ data class ProfileState(
     val messages: List<StoredMessage> = emptyList(),
     /** Envelope ids already processed, newest last (§11.2 dedup). Bounded. */
     val processedEnvelopes: List<String> = emptyList(),
-    /** SHA-256 of initial messages already accepted, newest last (replay guard, audit L1). Bounded. */
-    val seenInitialMessages: List<String> = emptyList(),
+    /** SHA-256 of initial messages already accepted, kept by age (replay guard, audit L1). */
+    val seenInitialMessages: List<SeenInitial> = emptyList(),
+    /** Envelopes whose sender could not be checked yet (directory unreachable or rate limited). */
+    val parkedEnvelopes: List<ParkedEnvelope> = emptyList(),
+)
+
+@Serializable
+data class SeenInitial(val hash: String, val atMs: Long)
+
+@Serializable
+data class ParkedEnvelope(
+    val id: String,
+    val sealed: String,
+    val parkedAtMs: Long,
+    val attempts: Int = 0,
 )
 
 @Serializable
@@ -48,6 +61,8 @@ data class OneTimePreKeyState(
     val privateKey: String,
     /** First successful use. Kept for the server's idempotency window afterwards (§7.2.1, audit M7). */
     val firstUsedAtMs: Long? = null,
+    /** When it was uploaded; keys nobody ever used are dropped after a while. */
+    val uploadedAtMs: Long? = null,
 )
 
 @Serializable
@@ -69,7 +84,17 @@ data class PeerDeviceState(
     val pendingIkDh: String? = null,
     val pendingIkSig: String? = null,
     val verified: Boolean = false,
-)
+    /**
+     * False for a device that appeared after the contact was added. A new device is a new identity,
+     * and the server alone decides which devices exist, so it needs the user's approval before
+     * anything is sent to it (audit C3).
+     */
+    val approved: Boolean = true,
+    /** The server no longer lists it. Kept as a tombstone so its pinned keys are never forgotten. */
+    val revoked: Boolean = false,
+) {
+    val sendable: Boolean get() = approved && !revoked && pendingIkDh == null
+}
 
 @Serializable
 data class StoredMessage(
@@ -80,4 +105,6 @@ data class StoredMessage(
     val body: String,
     val sentAtMs: Long,
     val receivedAtMs: Long,
+    /** Arrived from a contact's device that the user has not approved yet. */
+    val fromUnapprovedDevice: Boolean = false,
 )

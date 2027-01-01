@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,7 @@ import org.quietly.client.client.ClientException
 import org.quietly.client.client.QuietlyClient
 import org.quietly.client.store.ContactState
 import org.quietly.client.store.EncryptedProfileStore
+import org.quietly.client.store.ProfileInUseException
 import org.quietly.client.store.StoredMessage
 import org.quietly.client.store.WrongPassphraseException
 
@@ -61,20 +63,42 @@ class AppController(private val platform: Platform, private val scope: Coroutine
         } catch (e: IllegalArgumentException) {
             throw ClientException(e.message ?: "bad server address")
         }
-        val c = withContext(Dispatchers.Default) {
-            QuietlyClient.register(platform.crypto, QuietlyApi(url, platform.crypto, platform.httpEngine()), store, username, pass)
+        try {
+            val c = QuietlyClient.register(platform.crypto, QuietlyApi(url, platform.crypto, platform.httpEngine()), store, username, pass)
+            start(c)
+        } catch (e: Exception) {
+            // If the server may have created the account, the profile stays; unlocking finishes it.
+            if (store.exists()) _state.value = _state.value.copy(screen = Screen.Unlock)
+            throw e
+        } finally {
+            pass.fill(' '); repeat.fill(' ')
         }
-        pass.fill(' '); repeat.fill(' ')
-        start(c)
     }
 
     fun unlock(pass: CharArray) = work("Unlocking…") {
-        val c = withContext(Dispatchers.Default) {
+        try {
             val s = store.unlock(pass)
-            QuietlyClient.open(platform.crypto, QuietlyApi(QuietlyClient.serverOf(s), platform.crypto, platform.httpEngine()), store, s)
+            val api = QuietlyApi(QuietlyClient.serverOf(s), platform.crypto, platform.httpEngine())
+            val c = try {
+                if (QuietlyClient.isRegistered(s)) {
+                    QuietlyClient.open(platform.crypto, api, store, s)
+                } else {
+                    QuietlyClient.resumeRegistration(platform.crypto, api, store, s)
+                }
+            } catch (e: Exception) {
+                store.lock()
+                throw e
+            }
+            start(c)
+        } finally {
+            pass.fill(' ')
         }
-        pass.fill(' ')
-        start(c)
+    }
+
+    /** Deletes the local profile (keys included). Offered on the unlock screen, behind a confirmation. */
+    fun deleteProfile() = work("Deleting…") {
+        store.deleteProfile()
+        _state.value = UiState(screen = Screen.Register)
     }
 
     fun addContact(username: String) = work("Looking up $username…") {
@@ -116,10 +140,16 @@ class AppController(private val platform: Platform, private val scope: Coroutine
     }
 
     fun lock() {
-        syncJob?.cancel(); eventsJob?.cancel()
-        client?.close()
+        scope.launch { shutdown() }
+    }
+
+    /** Stops syncing, waits until nothing is mid-save, then locks the profile. */
+    suspend fun shutdown() {
+        syncJob?.cancelAndJoin()
+        eventsJob?.cancel()
+        client?.shutdown()
         client = null
-        _state.value = UiState(screen = Screen.Unlock)
+        _state.value = UiState(screen = if (store.exists()) Screen.Unlock else Screen.Register)
     }
 
     private fun start(c: QuietlyClient) {
@@ -139,6 +169,9 @@ class AppController(private val platform: Platform, private val scope: Coroutine
                         notice = "${e.username.ifEmpty { "A contact" }} could not read your recent messages. Resend anything important.",
                     )
                     is ClientEvent.UnknownSender -> refresh(notice = "A message arrived from someone who is not in your contacts.")
+                    is ClientEvent.NewDevice -> refresh(
+                        error = "${e.username.ifEmpty { "A contact" }} has a new device. Nothing is sent to it until you check with them and approve it.",
+                    )
                     else -> refresh()
                 }
             }
@@ -156,14 +189,19 @@ class AppController(private val platform: Platform, private val scope: Coroutine
 
     private fun refresh(selected: String? = _state.value.selected, error: String? = _state.value.error, notice: String? = _state.value.notice) {
         val c = client ?: return
-        val contacts = c.contacts().sortedByDescending { contact ->
-            c.conversation(contact.userId).lastOrNull()?.receivedAtMs ?: contact.addedAtMs
+        val all = c.contacts()
+        val lastActivity = HashMap<String, Long>()
+        val selectedId = selected?.takeIf { id -> all.any { it.userId == id } }
+        val selectedMessages = ArrayList<StoredMessage>()
+        for (m in c.allMessages()) {
+            lastActivity[m.peerUserId] = m.receivedAtMs
+            if (m.peerUserId == selectedId) selectedMessages += m
         }
-        val sel = selected?.takeIf { id -> contacts.any { it.userId == id } }
+        val contacts = all.sortedByDescending { lastActivity[it.userId] ?: it.addedAtMs }
         _state.value = _state.value.copy(
             contacts = contacts,
-            selected = sel,
-            messages = sel?.let { c.conversation(it) } ?: emptyList(),
+            selected = selectedId,
+            messages = selectedMessages,
             error = error,
             notice = notice,
         )
@@ -175,7 +213,8 @@ class AppController(private val platform: Platform, private val scope: Coroutine
         scope.launch {
             _state.value = _state.value.copy(busy = busy, error = null)
             try {
-                block()
+                // Crypto, disk and network calls block: keep them off the UI thread.
+                withContext(Dispatchers.Default) { block() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -188,6 +227,7 @@ class AppController(private val platform: Platform, private val scope: Coroutine
 
     private fun describe(e: Exception): String = when (e) {
         is WrongPassphraseException -> "Wrong passphrase."
+        is ProfileInUseException -> "Quietly is already open with this profile in another window or process."
         is ApiException -> when (e.code) {
             "user_not_found" -> "No such user."
             "username_taken" -> "That username is taken."

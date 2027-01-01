@@ -33,7 +33,7 @@ kotlin {
             kotlin.srcDir("src/jvmCommon/kotlin")
             dependencies {
                 implementation(libs.jna)
-                api(libs.ktor.client.cio)
+                implementation(libs.ktor.client.java)
             }
         }
         androidMain {
@@ -41,7 +41,9 @@ kotlin {
             dependencies {
                 // The AAR carries JNA's native dispatch library for each Android ABI.
                 implementation("${libs.jna.get()}@aar")
-                api(libs.ktor.client.cio)
+                implementation(libs.ktor.client.okhttp)
+                // OkHttp 5.5 needs compileSdk 37 (AGP 9); pin a release that builds with compileSdk 36.
+                implementation("com.squareup.okhttp3:okhttp") { version { strictly(libs.versions.okhttp.get()) } }
             }
         }
     }

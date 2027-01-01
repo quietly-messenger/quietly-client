@@ -44,14 +44,7 @@ data class AppContent(
             return c
         }
 
-        /** Removes control and bidi-override characters that could disguise text in a UI or terminal. */
-        fun sanitizeForDisplay(text: String): String = buildString(text.length) {
-            for (ch in text) {
-                val bad = (ch < ' ' && ch != '\n' && ch != '\t') || ch == '\u007f' ||
-                    ch in '\u0080'..'\u009f' || ch in '\u202a'..'\u202e' || ch in '\u2066'..'\u2069' ||
-                    ch == '\u200e' || ch == '\u200f' || ch == '\u061c'
-                if (!bad) append(ch)
-            }
-        }
+        /** Removes control, bidi-override and invisible characters that could disguise text in a UI or terminal. */
+        fun sanitizeForDisplay(text: String): String = org.quietly.client.text.sanitizeForDisplay(text)
     }
 }

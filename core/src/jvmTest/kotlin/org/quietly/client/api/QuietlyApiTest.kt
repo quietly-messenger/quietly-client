@@ -2,7 +2,7 @@ package org.quietly.client.api
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
-import io.ktor.client.engine.cio.CIO
+import org.quietly.client.api.HttpEngines
 import kotlinx.coroutines.runBlocking
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.JnaQuietlyCrypto
@@ -24,7 +24,7 @@ class QuietlyApiTest {
         s.start()
         http = s
         val url = ServerUrl.parse("http://127.0.0.1:${s.address.port}", allowInsecureLoopback = true)
-        return QuietlyApi(url, crypto, CIO.create()) { 1_785_340_800_000 }
+        return QuietlyApi(url, crypto, HttpEngines.create()) { 1_785_340_800_000 }
     }
 
     private fun HttpExchange.reply(status: Int, body: String, vararg headers: Pair<String, String>) {

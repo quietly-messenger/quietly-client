@@ -1,10 +1,11 @@
 package org.quietly.cli
 
-import io.ktor.client.engine.cio.CIO
+import org.quietly.client.api.HttpEngines
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -19,6 +20,7 @@ import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.JnaQuietlyCrypto
 import org.quietly.client.store.EncryptedProfileStore
 import org.quietly.client.store.JvmProfileFile
+import org.quietly.client.store.ProfileInUseException
 import org.quietly.client.store.WrongPassphraseException
 import java.io.File
 import java.time.Instant
@@ -32,6 +34,7 @@ Usage:
   quietly register <username> --server https://host[:port] [--profile name] [--insecure-local]
   quietly chat [--profile name]
   quietly whoami [--profile name]
+  quietly delete-profile [--profile name]
 
 --insecure-local allows plain http:// to a server on this machine (development only).
 The profile is stored encrypted under your passphrase in:
@@ -45,7 +48,7 @@ private const val HELP = """Commands:
   /history [username]        show the conversation
   /verify <username>         show safety numbers to compare in person
   /verified <username> <dev> mark a device as verified after comparing
-  /approve <username> <dev>  accept a contact's new keys after checking them
+  /approve <username> <dev>  accept a contact's new keys or new device after checking
   /name <user-id> <username> name an unknown sender (checked with the server)
   /sync                      fetch queued messages now
   /help                      this list
@@ -61,6 +64,7 @@ fun main(args: Array<String>) {
             "register" -> runBlocking { register(opts) }
             "chat" -> runBlocking { chat(opts) }
             "whoami" -> whoami(opts)
+            "delete-profile" -> deleteProfile(opts)
             else -> {
                 print(USAGE)
                 if (opts.command == null || opts.command == "help") 0 else 2
@@ -151,14 +155,16 @@ private suspend fun register(opts: Args): Int {
     again.fill(' ')
     println("Generating keys and solving the proof of work...")
     return try {
-        val client = QuietlyClient.register(crypto, QuietlyApi(server, crypto, CIO.create()), store, username, pass)
+        val client = QuietlyClient.register(crypto, QuietlyApi(server, crypto, HttpEngines.create()), store, username, pass)
         println("Registered ${client.username} on $server (device ${client.deviceId}).")
         println("Start chatting with: quietly chat${if (opts.profile != "default") " --profile ${opts.profile}" else ""}")
-        client.close()
+        client.shutdown()
         0
     } catch (e: Exception) {
         System.err.println("registration failed: ${describe(e)}")
-        if (store.exists()) System.err.println("the unfinished profile at ${JvmProfileFile.defaultPath(opts.profile)} can be deleted")
+        if (store.exists()) {
+            System.err.println("The server may have created the account anyway; run quietly chat to finish it, or quietly delete-profile.")
+        }
         1
     } finally {
         pass.fill(' ')
@@ -180,9 +186,35 @@ private fun whoami(opts: Args): Int {
     } catch (e: WrongPassphraseException) {
         System.err.println(e.message)
         1
+    } catch (e: ProfileInUseException) {
+        System.err.println(e.message)
+        1
     } finally {
         pass.fill(' ')
         store.lock()
+    }
+}
+
+private fun deleteProfile(opts: Args): Int {
+    val path = JvmProfileFile.defaultPath(opts.profile)
+    val store = storeFor(opts.profile, JnaQuietlyCrypto.load())
+    if (!store.exists()) {
+        System.err.println("no profile '${opts.profile}'")
+        return 1
+    }
+    println("This deletes $path and every key in it. The account cannot be used again from this device.")
+    print("Type the profile name (${opts.profile}) to confirm: ")
+    if (readlnOrNull()?.trim() != opts.profile) {
+        println("Not deleted.")
+        return 1
+    }
+    return try {
+        store.deleteProfile()
+        println("Deleted.")
+        0
+    } catch (e: ProfileInUseException) {
+        System.err.println(e.message)
+        1
     }
 }
 
@@ -196,12 +228,23 @@ private suspend fun chat(opts: Args): Int {
     val pass = readPassphrase("Passphrase: ")
     val client = try {
         val state = store.unlock(pass)
-        QuietlyClient.open(crypto, QuietlyApi(QuietlyClient.serverOf(state), crypto, CIO.create()), store, state)
+        val api = QuietlyApi(QuietlyClient.serverOf(state), crypto, HttpEngines.create())
+        if (QuietlyClient.isRegistered(state)) {
+            QuietlyClient.open(crypto, api, store, state)
+        } else {
+            println("Finishing an interrupted registration...")
+            QuietlyClient.resumeRegistration(crypto, api, store, state)
+        }
     } catch (e: WrongPassphraseException) {
         System.err.println(e.message)
         return 1
-    } catch (e: ClientException) {
+    } catch (e: ProfileInUseException) {
         System.err.println(e.message)
+        return 1
+    } catch (e: Exception) {
+        System.err.println(describe(e))
+        System.err.println("If the registration never completed, remove the profile with: quietly delete-profile")
+        store.lock()
         return 1
     } finally {
         pass.fill(' ')
@@ -212,7 +255,7 @@ private suspend fun chat(opts: Args): Int {
     scope.launch {
         client.events.collect { e -> println(render(client, e)) }
     }
-    scope.launch {
+    val sync = scope.launch {
         try {
             client.runSync()
         } catch (e: ClientException) {
@@ -254,7 +297,9 @@ private suspend fun chat(opts: Args): Int {
                     val name = c.username.ifEmpty { "(unknown) ${c.userId}" }
                     val devs = c.devices.joinToString(", ") { d ->
                         "${d.deviceId}" + when {
+                            d.revoked -> " removed"
                             d.pendingIkDh != null -> " KEYS CHANGED"
+                            !d.approved -> " NEW, NOT APPROVED"
                             d.verified -> " verified"
                             else -> ""
                         }
@@ -264,7 +309,9 @@ private suspend fun chat(opts: Args): Int {
                 "/history" -> {
                     val name = parts.getOrNull(1) ?: target ?: throw ClientException("usage: /history <username>")
                     val c = client.contacts().firstOrNull { it.username == name.lowercase() } ?: throw ClientException("$name is not a contact")
-                    client.conversation(c.userId).forEach { println(line(client, it.outgoing, c.userId, it.body, it.receivedAtMs)) }
+                    client.conversation(c.userId).forEach {
+                        println(line(client, it.outgoing, c.userId, it.body, it.receivedAtMs, it.fromUnapprovedDevice))
+                    }
                 }
                 "/verify" -> {
                     val name = parts.getOrNull(1) ?: target ?: throw ClientException("usage: /verify <username>")
@@ -291,24 +338,32 @@ private suspend fun chat(opts: Args): Int {
             println("! ${describe(e)}")
         }
     }
+    // Stop syncing and wait until nothing is mid-save before locking the profile.
+    sync.cancelAndJoin()
+    client.shutdown()
     scope.cancel()
-    client.close()
     return 0
 }
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
 
-private fun line(client: QuietlyClient, outgoing: Boolean, peerUserId: String, body: String, atMs: Long): String {
-    val who = if (outgoing) "you" else client.displayName(peerUserId)
-    return "[${timeFormat.format(Instant.ofEpochMilli(atMs))}] $who: ${AppContent.sanitizeForDisplay(body)}"
+private fun line(client: QuietlyClient, outgoing: Boolean, peerUserId: String, body: String, atMs: Long, unapproved: Boolean = false): String {
+    val who = if (outgoing) "you" else client.displayName(peerUserId) + if (unapproved) " (UNAPPROVED NEW DEVICE)" else ""
+    // Continuation lines are indented, so a body cannot fake a line that looks like another sender.
+    val text = AppContent.sanitizeForDisplay(body).replace("\t", "    ").lines().joinToString("\n        | ")
+    return "[${timeFormat.format(Instant.ofEpochMilli(atMs))}] $who: $text"
 }
 
 private fun render(client: QuietlyClient, e: ClientEvent): String = when (e) {
-    is ClientEvent.MessageReceived -> line(client, false, e.message.peerUserId, e.message.body, e.message.receivedAtMs)
+    is ClientEvent.MessageReceived ->
+        line(client, false, e.message.peerUserId, e.message.body, e.message.receivedAtMs, e.message.fromUnapprovedDevice)
     is ClientEvent.MessageSent -> if (e.failedDevices > 0) "  (delivered to ${e.deliveredTo} device(s), ${e.failedDevices} failed)" else "  (sent)"
     is ClientEvent.IdentityChanged ->
         "! ${e.username.ifEmpty { e.userId }} device ${e.deviceId} has NEW identity keys. This can mean a reinstall or an attack. " +
             "Check with them, then /approve ${e.username} ${e.deviceId}."
+    is ClientEvent.NewDevice ->
+        "! ${e.username.ifEmpty { e.userId }} has a NEW device ${e.deviceId}. Nothing is sent to it until you check with them " +
+            "and run /approve ${e.username} ${e.deviceId}."
     is ClientEvent.UnknownSender -> "! first message from an account not in your contacts: ${e.userId} (name it with /name ${e.userId} <username>)"
     ClientEvent.UndecryptableMessage -> "! a message could not be decrypted and was dropped"
     is ClientEvent.PeerCouldNotDecrypt ->
@@ -319,7 +374,7 @@ private fun render(client: QuietlyClient, e: ClientEvent): String = when (e) {
 }
 
 private fun describe(e: Exception): String = when (e) {
-    is ApiException -> "${e.code}${if (e.message.isNotEmpty()) ": ${e.message}" else ""}"
+    is ApiException -> "${e.code}${if (e.message.isNotEmpty()) ": ${org.quietly.client.text.sanitizeForDisplay(e.message, keepNewlines = false)}" else ""}"
     is ClientException, is CryptoException, is IllegalArgumentException -> e.message ?: e.toString()
     else -> e.message ?: e::class.simpleName ?: "error"
 }

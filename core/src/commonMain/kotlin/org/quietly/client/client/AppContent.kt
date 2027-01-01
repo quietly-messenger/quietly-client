@@ -21,6 +21,9 @@ data class AppContent(
     companion object {
         const val TYPE_TEXT = "text"
 
+        /** Content-free: "I lost our session and started a new one; resend anything recent". */
+        const val TYPE_SESSION_RESET = "session_reset"
+
         /** Longest text message, in characters; keeps the padded payload in the 16 KiB bucket or below. */
         const val MAX_TEXT_CHARS = 4000
 

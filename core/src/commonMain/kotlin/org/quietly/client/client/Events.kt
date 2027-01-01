@@ -10,6 +10,9 @@ sealed interface ClientEvent {
     /** A contact's device now presents different identity keys; messaging that device waits for the user. */
     data class IdentityChanged(val username: String, val userId: String, val deviceId: Int) : ClientEvent
 
+    /** The contact restarted and could not read some recent messages from this device; they may need resending. */
+    data class PeerCouldNotDecrypt(val username: String, val userId: String) : ClientEvent
+
     /** A first message from an account that is not in the contact list. */
     data class UnknownSender(val userId: String, val deviceId: Int) : ClientEvent
 

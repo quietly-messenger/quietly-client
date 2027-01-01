@@ -107,6 +107,33 @@ class ClientIntegrationTest {
     }
 
     @Test
+    fun receiverRestartRecoversWithSessionReset() = runBlocking<Unit> {
+        val alice = register("alice")
+        val bob = register("bob")
+        alice.addContact(bob.username)
+        alice.sendText(bob.username, "one")
+        bob.syncBacklog()
+        bob.nameUnknownContact(alice.userId, alice.username)
+
+        // Bob restarts and loses the session; Alice keeps using hers.
+        bob.close()
+        val bob2 = reopen("bob")
+        alice.sendText(bob.username, "lost")
+        bob2.syncBacklog() // cannot decrypt, sends a session_reset initial message back
+        val notice = async { withTimeout(10_000) { alice.events.filterIsInstance<ClientEvent.PeerCouldNotDecrypt>().first() } }
+        delay(200)
+        alice.syncBacklog()
+        assertEquals(bob.username, notice.await().username)
+
+        // Alice's next message uses the session Bob started, so it decrypts.
+        alice.sendText(bob.username, "resent")
+        bob2.syncBacklog()
+        assertEquals(listOf("one", "resent"), bob2.conversation(alice.userId).map { it.body })
+        alice.close()
+        bob2.close()
+    }
+
+    @Test
     fun forgedSenderIsRefused() = runBlocking<Unit> {
         val alice = register("alice")
         val bob = register("bob")

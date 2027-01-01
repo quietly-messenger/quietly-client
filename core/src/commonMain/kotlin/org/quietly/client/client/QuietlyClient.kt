@@ -82,6 +82,7 @@ class QuietlyClient private constructor(
     private val sessions = HashMap<Peer, SessionHandle>()
     private val pendingBundles = HashMap<Peer, BundleResponse>()
     private val deliveryTokens = HashMap<Peer, ByteArray>()
+    private val lastResetSent = HashMap<Peer, Long>()
     private val _events = MutableSharedFlow<ClientEvent>(extraBufferCapacity = 256)
 
     val events: SharedFlow<ClientEvent> = _events.asSharedFlow()
@@ -116,6 +117,9 @@ class QuietlyClient private constructor(
         const val MAX_DEVICES_PER_CONTACT = 16
         const val MAX_HISTORY = 10_000
         const val DEDUP_WINDOW = 5_000
+
+        /** At most one automatic session reset per peer device in this interval. */
+        const val RESET_INTERVAL_MS = 10L * 60 * 1000
         private const val MAX_SEALED = 64 * 1024
 
         private fun systemNow(): Long = Clock.System.now().toEpochMilliseconds()
@@ -576,21 +580,57 @@ class QuietlyClient private constructor(
         deliverContent(peer, padded, env)
     }
 
-    private fun handleNormal(peer: Peer, inner: ByteArray, env: Envelope) {
+    private suspend fun handleNormal(peer: Peer, inner: ByteArray, env: Envelope) {
         val session = sessions[peer]
         val padded = session?.let { crypto.sessionDecrypt(it, inner) }
         if (padded == null) {
             // A duplicate (message key already used) is silent per §11.2; with no session at all the
             // user should know a message was lost, but without a sender name (§10.4).
-            if (session == null) _events.tryEmit(ClientEvent.UndecryptableMessage)
+            if (session == null) {
+                _events.tryEmit(ClientEvent.UndecryptableMessage)
+                requestSessionReset(peer)
+            }
             return
         }
         deliverContent(peer, padded, env)
     }
 
+    /**
+     * The crypto library keeps sessions in memory only, so after this device restarts, a peer's
+     * normal messages cannot be decrypted. To recover, start a fresh session to that peer with a
+     * content-free `session_reset` message; the peer replaces its session on the authenticated
+     * initial message and tells its user that recent messages may need resending.
+     *
+     * The claimed sender of the failed message is unauthenticated, so this only ever goes to a
+     * device that is already a contact with pinned, unchanged keys, and at most once per
+     * [RESET_INTERVAL_MS] per device: a forger can cost a contact one one-time prekey and one
+     * message per interval, nothing more.
+     */
+    private suspend fun requestSessionReset(peer: Peer) {
+        val contact = state.contacts.firstOrNull { it.userId == peer.userId && it.username.isNotEmpty() } ?: return
+        val device = contact.devices.firstOrNull { it.deviceId == peer.deviceId && it.pendingIkDh == null } ?: return
+        val now = nowMs()
+        val last = lastResetSent[peer]
+        if (last != null && now - last < RESET_INTERVAL_MS) return
+        lastResetSent[peer] = now
+        val content = AppContent.encode(AppContent(AppContent.TYPE_SESSION_RESET, Encoding.bytesToUuid(uuidV4Bytes()), null, now))
+        try {
+            sendToDevice(contact, device, content)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best effort: the next message the user sends to this contact starts a session anyway.
+        }
+    }
+
     private fun deliverContent(peer: Peer, padded: ByteArray, env: Envelope) {
-        val content = crypto.unpadPayload(padded)?.let { AppContent.decode(it) }
-        if (content == null || content.type != AppContent.TYPE_TEXT || content.body.isNullOrBlank()) return
+        val content = crypto.unpadPayload(padded)?.let { AppContent.decode(it) } ?: return
+        if (content.type == AppContent.TYPE_SESSION_RESET) {
+            val name = state.contacts.firstOrNull { it.userId == peer.userId }?.username ?: ""
+            _events.tryEmit(ClientEvent.PeerCouldNotDecrypt(name, peer.userId))
+            return
+        }
+        if (content.type != AppContent.TYPE_TEXT || content.body.isNullOrBlank()) return
         val msg = StoredMessage(
             localId = if (Encoding.isCanonicalUuid(content.id)) content.id else env.id,
             peerUserId = peer.userId,
@@ -760,6 +800,7 @@ class QuietlyClient private constructor(
         sessions.clear()
         pendingBundles.clear()
         deliveryTokens.clear()
+        lastResetSent.clear()
         store.lock()
         api.close()
     }

@@ -53,6 +53,7 @@ private const val HELP = """Commands:
 Anything else is sent to the chosen contact."""
 
 fun main(args: Array<String>) {
+    useUtf8Output()
     locateNativeLibrary()
     val opts = Args(args.toList())
     val code = try {
@@ -97,6 +98,15 @@ private class Args(raw: List<String>) {
     }
 
     val profile: String get() = flags["--profile"] ?: "default"
+}
+
+/** A POSIX/C locale makes the JVM print non-ASCII text as '?'; messages are UTF-8, so print UTF-8. */
+private fun useUtf8Output() {
+    val enc = System.getProperty("stdout.encoding") ?: return
+    if (enc.equals("US-ASCII", true) || enc.equals("ANSI_X3.4-1968", true)) {
+        System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, Charsets.UTF_8))
+        System.setErr(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.err), true, Charsets.UTF_8))
+    }
 }
 
 /** Lets an installed distribution find libquietly_crypto in <install>/native without extra flags. */
@@ -301,6 +311,8 @@ private fun render(client: QuietlyClient, e: ClientEvent): String = when (e) {
             "Check with them, then /approve ${e.username} ${e.deviceId}."
     is ClientEvent.UnknownSender -> "! first message from an account not in your contacts: ${e.userId} (name it with /name ${e.userId} <username>)"
     ClientEvent.UndecryptableMessage -> "! a message could not be decrypted and was dropped"
+    is ClientEvent.PeerCouldNotDecrypt ->
+        "! ${e.username.ifEmpty { e.userId }} could not read your recent messages (their app restarted); resend anything important"
     is ClientEvent.Connection -> if (e.online) "* online" else "* offline${e.error?.let { " ($it)" } ?: ""}"
     is ClientEvent.PreKeysReplenished -> "* uploaded ${e.uploaded} new one-time prekeys"
     ClientEvent.SignedPreKeyRotated -> "* rotated the signed prekey"

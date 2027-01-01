@@ -1,0 +1,104 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.compose.multiplatform)
+    alias(libs.plugins.kotlin.compose)
+}
+
+kotlin {
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
+    jvm("desktop") {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(project(":core"))
+            implementation(compose.runtime)
+            implementation(compose.foundation)
+            implementation(compose.material3)
+            implementation(compose.ui)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+        androidMain.dependencies {
+            implementation(libs.androidx.activity.compose)
+        }
+        val desktopMain by getting {
+            dependencies {
+                implementation(compose.desktop.currentOs)
+                implementation(libs.kotlinx.coroutines.swing)
+                runtimeOnly(libs.slf4j.nop)
+            }
+        }
+    }
+}
+
+android {
+    namespace = "org.quietly.app"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "org.quietly.app"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+    sourceSets["main"].jniLibs.srcDir(rootProject.layout.projectDirectory.dir("native/build/android"))
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    packaging {
+        jniLibs { useLegacyPackaging = false }
+    }
+}
+
+// libquietly_crypto for each Android ABI, cross-compiled with the NDK.
+val buildCryptoAndroid by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds libquietly_crypto for Android with native/build-crypto-android.sh"
+    val native = rootProject.layout.projectDirectory.dir("native")
+    workingDir = native.asFile
+    environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
+    commandLine("bash", native.file("build-crypto-android.sh").asFile.absolutePath)
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(buildCryptoAndroid)
+}
+
+compose.desktop {
+    application {
+        mainClass = "org.quietly.app.MainKt"
+        jvmArgs += listOf("-Djna.library.path=${rootProject.layout.projectDirectory.dir("native/build").asFile.absolutePath}")
+        nativeDistributions {
+            targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Dmg, TargetFormat.Msi)
+            packageName = "quietly"
+            packageVersion = "0.1.0"
+            // Ships libquietly_crypto; Main points JNA at compose.application.resources.dir.
+            appResourcesRootDir.set(layout.buildDirectory.dir("native-resources"))
+        }
+    }
+}
+val prepareDesktopNative by tasks.registering(Copy::class) {
+    dependsOn(":core:buildCryptoNative")
+    from(rootProject.layout.projectDirectory.dir("native/build")) { include("*.so", "*.dylib", "*.dll") }
+    into(layout.buildDirectory.dir("native-resources/common"))
+}
+tasks.matching { it.name.startsWith("prepareAppResources") }.configureEach { dependsOn(prepareDesktopNative) }
+tasks.matching { it.name == "run" || it.name.startsWith("package") || it.name.startsWith("createDistributable") }.configureEach {
+    dependsOn(":core:buildCryptoNative")
+}

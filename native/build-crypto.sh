@@ -32,8 +32,12 @@ case "$goos" in
 esac
 
 if [[ -n "${QUIETLY_CRYPTO_DIR:-}" ]]; then
+  # An existing checkout may have local changes, so it is always rebuilt, never taken from the stamp.
   src="$(cd "$QUIETLY_CRYPTO_DIR" && pwd)"
-  ref="$(git -C "$src" rev-parse HEAD)"
+  ref="local-$(git -C "$src" rev-parse HEAD)-$(date +%s)"
+  if [[ -n "$(git -C "$src" status --porcelain)" ]]; then
+    echo "warning: $src has uncommitted changes; building them" >&2
+  fi
 else
   src="$here/src/quietly-crypto"
   if [[ ! -d "$src/.git" ]]; then
@@ -44,7 +48,12 @@ else
   if ! git -C "$src" cat-file -e "$ref^{commit}" 2>/dev/null; then
     git -C "$src" fetch -q --depth 1 origin "$ref"
   fi
+  if [[ -n "$(git -C "$src" status --porcelain)" ]]; then
+    echo "native/src/quietly-crypto has local changes; delete native/src and build again" >&2
+    exit 1
+  fi
   git -C "$src" -c advice.detachedHead=false checkout -q "$ref"
+  ref="$(git -C "$src" rev-parse HEAD)"
 fi
 
 stamp="$out_dir/.built-$goos-${GOARCH:-$(go env GOARCH)}"

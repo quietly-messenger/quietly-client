@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 rootProject.name = "quietly-client"
 
 include(":core")
+include(":cli")

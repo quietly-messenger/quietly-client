@@ -17,14 +17,23 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
+            api(libs.ktor.client.core)
+            implementation(libs.ktor.client.websockets)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
         jvmMain.dependencies {
             implementation(libs.jna)
+            api(libs.ktor.client.cio)
         }
     }
+}
+
+// kotlinx-coroutines-slf4j is pulled in by ktor-client-core only for the
+// ResponseObserver plugin (HTTP logging), which the client never installs.
+configurations.configureEach {
+    exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-slf4j")
 }
 
 // The JVM tests exercise the real quietly-crypto library, so build it first.

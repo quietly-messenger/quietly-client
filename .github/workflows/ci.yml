@@ -58,6 +58,9 @@ jobs:
         run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest
       - name: Run the tests on an emulator
         run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest
+      - name: Show what the tests printed
+        if: always()
+        run: find tools -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -24,3 +24,7 @@ native/src/
 # Never commit local client state or keys
 *.qstate
 *.qstate.tmp
+
+# Written by tools/ci/emulator.sh
+emulator.log
+setup.log

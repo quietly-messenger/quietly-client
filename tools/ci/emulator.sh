@@ -8,10 +8,9 @@ api="${API:-34}"
 image="system-images;android-$api;default;x86_64"
 bin="$ANDROID_HOME/cmdline-tools/latest/bin"
 
-set +o pipefail # `yes` ends with SIGPIPE
-yes | "$bin/sdkmanager" --install "$image" emulator platform-tools > /dev/null
-set -o pipefail
-echo no | "$bin/avdmanager" create avd --force --name ci --package "$image" --device pixel_6 > /dev/null
+log() { "$@" > setup.log 2>&1 || { tail -40 setup.log >&2; echo "failed: $*" >&2; exit 1; }; }
+log "$bin/sdkmanager" --install "$image" emulator platform-tools < <(yes 2> /dev/null)
+log "$bin/avdmanager" create avd --force --name ci --package "$image" --device pixel_6 <<< no
 "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none \
   > emulator.log 2>&1 &
 pid=$!

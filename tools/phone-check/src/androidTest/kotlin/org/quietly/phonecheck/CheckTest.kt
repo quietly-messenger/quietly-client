@@ -20,7 +20,6 @@ class CheckTest {
         LibraryChecks(context, out).run()
         KeystoreChecks(context, out).afterRestart() // same boot, but the stored keys take the same path
         val report = out.lines().joinToString("\n") { "${it.mark} ${it.key} ${it.text}" }
-        println(report)
         android.util.Log.i("PhoneCheck", report)
         for (key in listOf("21tee2", "21tee3", "30argon", "31db")) {
             assertEquals(report, Mark.OK, out.lines().single { it.key == key }.mark)

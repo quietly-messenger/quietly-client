@@ -44,10 +44,10 @@ signing, the proof of work and safety numbers all come from
 and called through its C ABI (JNA on the JVM and Android). PROTOCOL.md requires this: there is one
 implementation of the protocol, and clients link it.
 
-The client builds against quietly-crypto **PR #1** (commit `3ed3fe8`, pinned in
-`native/build-crypto.sh`). That PR adds the expected-identity parameters to
+The client builds against quietly-crypto `main` at commit `4021725` (the merge of PR #1, pinned in
+`native/build-crypto.sh`). That change adds the expected-identity parameters to
 `quietly_session_respond` and `quietly_initial_message_identity`, which the client uses to refuse a
-forged sender on first contact (audit H1). Move the pin to a tag once the PR is merged.
+forged sender on first contact (audit H1). Move the pin to a release tag once one exists.
 
 ## Build
 

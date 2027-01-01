@@ -13,10 +13,10 @@
 #   BUILD_CRYPTO_OUT     output directory (default: native/build)
 set -euo pipefail
 
-# Pinned to quietly-crypto PR #1 ("fix 2027-01-01 audit findings"), which adds
-# the expected-identity parameters to quietly_session_respond (audit H1) and
-# quietly_initial_message_identity. Move this to a tag once that PR is merged.
-DEFAULT_REF="3ed3fe83fb7f1401b86db092c0dd4c1f7393a236"
+# Pinned to quietly-crypto main at the merge of PR #1 (2027-01-01 audit fixes),
+# which adds the expected-identity parameters to quietly_session_respond (audit H1) and
+# quietly_initial_message_identity. Move this to a release tag once one exists.
+DEFAULT_REF="4021725d3e3c0a88b700b7d16e869c054509c0b3"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out_dir="${BUILD_CRYPTO_OUT:-$here/build}"

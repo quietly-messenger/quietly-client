@@ -78,6 +78,7 @@ class QuietlyApi(
 
     internal val json = Json {
         ignoreUnknownKeys = true // §1: unknown fields are ignored by receivers
+        coerceInputValues = true // Go encodes empty lists as null
         encodeDefaults = true
         explicitNulls = false
     }

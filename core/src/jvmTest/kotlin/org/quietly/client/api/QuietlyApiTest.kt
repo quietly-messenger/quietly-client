@@ -64,6 +64,13 @@ class QuietlyApiTest {
     }
 
     @Test
+    fun nullListsFromGoAreEmpty() = runBlocking<Unit> {
+        val creds = DeviceCredentials("7c9e6679-7425-40de-944b-e07fc1f90ae7", 1, ByteArray(64))
+        val r = serve { ex -> ex.reply(200, """{"v":"quietly/1","messages":null,"remaining":0}""") }.use { it.fetchMessages(creds) }
+        assertEquals(0, r.messages.size)
+    }
+
+    @Test
     fun errorsMapToCodes() = runBlocking<Unit> {
         val e = assertFailsWith<ApiException> {
             serve { ex ->

@@ -9,7 +9,8 @@
 #   QUIETLY_CRYPTO_DIR   use an existing quietly-crypto checkout instead of cloning
 #   QUIETLY_CRYPTO_REPO  git URL to clone (default: the upstream repository)
 #   QUIETLY_CRYPTO_REF   commit to build (default: pinned below)
-#   GOOS / GOARCH        cross-compile (needs a matching C toolchain for cgo)
+#   GOOS / GOARCH / CC   cross-compile (needs a matching C toolchain for cgo)
+#   BUILD_CRYPTO_OUT     output directory (default: native/build)
 set -euo pipefail
 
 # Pinned to quietly-crypto PR #1 ("fix 2027-01-01 audit findings"), which adds
@@ -18,7 +19,7 @@ set -euo pipefail
 DEFAULT_REF="3ed3fe83fb7f1401b86db092c0dd4c1f7393a236"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out_dir="$here/build"
+out_dir="${BUILD_CRYPTO_OUT:-$here/build}"
 repo="${QUIETLY_CRYPTO_REPO:-https://github.com/quietly-messenger/quietly-crypto}"
 ref="${QUIETLY_CRYPTO_REF:-$DEFAULT_REF}"
 
@@ -46,17 +47,21 @@ else
   git -C "$src" -c advice.detachedHead=false checkout -q "$ref"
 fi
 
-stamp="$out_dir/.built-$goos-$(go env GOARCH)"
+stamp="$out_dir/.built-$goos-${GOARCH:-$(go env GOARCH)}"
 if [[ -f "$out_dir/$lib" && -f "$stamp" && "$(cat "$stamp")" == "$ref" ]]; then
   echo "quietly-crypto $ref already built: $out_dir/$lib"
   exit 0
 fi
 
+ldflags="-s -w"
+# Android 15+ devices may use 16 KiB pages; align the library for them.
+[[ "$goos" == "android" ]] && ldflags="$ldflags -extldflags=-Wl,-z,max-page-size=16384"
+
 mkdir -p "$out_dir"
 (
   cd "$src"
-  CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -buildvcs=false \
-    -ldflags "-s -w" -o "$out_dir/$lib" ./ffi
+  CGO_ENABLED=1 GOOS="$goos" go build -buildmode=c-shared -trimpath -buildvcs=false \
+    -ldflags "$ldflags" -o "$out_dir/$lib" ./ffi
 )
 echo "$ref" > "$stamp"
 echo "built quietly-crypto $ref: $out_dir/$lib"

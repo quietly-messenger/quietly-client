@@ -1,12 +1,18 @@
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.android.library)
 }
 
 kotlin {
-    // Desktop (Linux, macOS, Windows) runs on the JVM target. Android and iOS
-    // targets are added once the platform bindings for the crypto core exist;
-    // everything under commonMain is written to compile for them unchanged.
+    // Desktop (Linux, macOS, Windows) runs on the JVM target, Android on its own.
+    // Both bind quietly-crypto through JNA, so they share src/jvmCommon. An iOS
+    // target needs a cinterop binding of the same C ABI; commonMain is ready for it.
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
     jvm {
         compilerOptions {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -23,10 +29,33 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
-        jvmMain.dependencies {
-            implementation(libs.jna)
-            api(libs.ktor.client.cio)
+        jvmMain {
+            kotlin.srcDir("src/jvmCommon/kotlin")
+            dependencies {
+                implementation(libs.jna)
+                api(libs.ktor.client.cio)
+            }
         }
+        androidMain {
+            kotlin.srcDir("src/jvmCommon/kotlin")
+            dependencies {
+                // The AAR carries JNA's native dispatch library for each Android ABI.
+                implementation("${libs.jna.get()}@aar")
+                api(libs.ktor.client.cio)
+            }
+        }
+    }
+}
+
+android {
+    namespace = "org.quietly.client.core"
+    compileSdk = 36
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 

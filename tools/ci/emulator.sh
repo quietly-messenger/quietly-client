@@ -6,6 +6,9 @@ set -euo pipefail
 
 api="${API:-34}"
 image="system-images;android-$api;default;x86_64"
+# The tools disagree about the default folder when XDG_CONFIG_HOME is set.
+export ANDROID_AVD_HOME="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/quietly-avd"
+mkdir -p "$ANDROID_AVD_HOME"
 bin="$ANDROID_HOME/cmdline-tools/latest/bin"
 
 log() { "$@" > setup.log 2>&1 || { tail -40 setup.log >&2; echo "failed: $*" >&2; exit 1; }; }

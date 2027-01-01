@@ -14,7 +14,7 @@ Quietly is in active early development. The architecture, protocol, and codebase
 
 Quietly is split across multiple repositories rather than a single monorepo:
 
-- **`quietly-client`** — the Flutter app (Android first)
+- **`quietly-client`** — the Kotlin Multiplatform client (desktop first, Android next)
 - **`quietly-server`** — the Go home server and federation gateway
 - **`quietly-crypto`** — the cryptographic core (X3DH, Double Ratchet, and related primitives)
 
@@ -41,7 +41,7 @@ We ask for reasonable time to investigate and patch before any public disclosure
 3. Keep commits focused and write clear commit messages — we loosely follow [Conventional Commits](https://www.conventionalcommits.org/) (`fix:`, `feat:`, `docs:`, etc.) but won't reject a PR over formatting alone.
 4. Match the existing code style for that repo:
    - Go: `gofmt` / `go vet` clean
-   - Flutter/Dart: `dart format`
+   - Kotlin: the official Kotlin code style (`kotlin.code.style=official`)
    - Zig: `zig fmt`
 5. Open a pull request describing *what* changed and *why*. Link the related issue if there is one.
 

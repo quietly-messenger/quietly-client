@@ -1,17 +1,15 @@
-# quietly_client
+# quietly-client
 
-A new Flutter project.
+The Quietly client, written in Kotlin Multiplatform.
 
-## Getting Started
+> Work in progress: this commit only replaces the Flutter template with the
+> Gradle / Kotlin Multiplatform skeleton. The client itself lands in the
+> following commits.
 
-This project is a starting point for a Flutter application.
+## Build
 
-A few resources to get you started if this is your first Flutter project:
+Requires JDK 17+.
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```bash
+./gradlew build
+```

@@ -1,11 +1,4 @@
-# TASK-005 decision 10: on every push — flutter analyze, all tests,
-# unsigned debug APK builds for the three ABIs.
-#
-# The crypto FFI artifacts are consumed through tool/fetch_ffi.sh from a
-# quietly-crypto checkout pinned to the commit recorded in tool/ffi.lock; the
-# hash in ffi.lock is re-verified after the fetch so a stale artifact fails the
-# build instead of shipping silently (ffi/README consumption contract).
-name: client-ci
+name: CI
 
 on:
   push:
@@ -16,59 +9,31 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  jvm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Read pinned quietly-crypto commit
-        id: pins
-        run: |
-          echo "commit=$(sed -n 's/^crypto_commit: //p' tool/ffi.lock)" >> "$GITHUB_OUTPUT"
-
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.2"
-
-      - uses: android-actions/setup-android@v3
-
-      - name: Install pinned NDK (r28c — quietly-crypto Makefile)
-        run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.5" "openjdk;17" </dev/null
-
-      - name: Build quietly-crypto for Android (three ABIs)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-        run: |
-          git clone https://github.com/quietly-messenger/quietly-crypto ci-crypto
-          ( cd ci-crypto && git checkout "${{ steps.pins.outputs.commit }}" && make build-android && make android-check && make build-linux )
-
-      - name: Consume FFI artifacts (records/verifies provenance)
-        run: CRYPTO_DIR=ci-crypto tool/fetch_ffi.sh
-      - name: ffi.lock must match the consumed artifacts
-        run: |
-          git diff --exit-code -- tool/ffi.lock android/app/src/main/jniLibs || {
-            echo "::error::consumed artifacts differ from tool/ffi.lock — re-run tool/fetch_ffi.sh locally"; exit 1; }
-
-      - uses: subosito/flutter-action@v2
+          go-version: "1.26.x"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test core and build the CLI and desktop app
+        run: ./gradlew --no-daemon :core:jvmTest :cli:installDist :app:compileKotlinDesktop
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          flutter-version: 3.47.6
-          channel: stable
-          cache: true
-
-      - run: flutter pub get
-      - run: flutter analyze --fatal-infos
-      # Runs the whole suite with FFI_LIBRARY set: the host roundtrip tests
-      # exercise the real library through the real isolate plumbing.
-      - run: CRYPTO_DIR=ci-crypto tool/test_ffi.sh
-
-      - name: Unsigned debug APKs (three ABIs)
-        run: flutter build apk --debug --split-per-abi
-
-      - name: 16 KB alignment of shipped .so files
-        run: tool/check_alignment.sh $(find build/app/intermediates -name libquietly_crypto.so 2>/dev/null)
-
-      - uses: actions/upload-artifact@v4
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v5
         with:
-          name: debug-apks
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: error
+          go-version: "1.26.x"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the Android APK
+        run: ./gradlew --no-daemon :app:assembleDebug

@@ -7,7 +7,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
-import org.quietly.client.api.HttpEngines
 import org.quietly.client.api.Server
 import org.quietly.client.db.MessageStatus
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,7 +45,7 @@ class WakeTest {
         val token = ByteArray(32).also(Random::nextBytes)
         b.waitFor("the token") { runBlocking { b.engine.registerWake(testCrypto.sha256(token)) }.let { true } }
         b.offline()
-        val line = LossyEngine(HttpEngines.create())
+        val line = LossyEngine(nextEngine())
         val wakes = AtomicInteger()
         val socket = WakeSocket(Server(b.server.url, line, b.now), token, Random) { wakes.incrementAndGet() }
         scope.launch { socket.run() }
@@ -80,7 +79,7 @@ class WakeTest {
     @Test
     fun anUnknownTokenOpensNothing() {
         val b = user("bob")
-        val socket = WakeSocket(Server(b.server.url, HttpEngines.create(), b.now), ByteArray(32), Random) { }
+        val socket = WakeSocket(Server(b.server.url, nextEngine(), b.now), ByteArray(32), Random) { }
         scope.launch { socket.run() }
         Thread.sleep(2_000)
         assertEquals(false, socket.connected.value)

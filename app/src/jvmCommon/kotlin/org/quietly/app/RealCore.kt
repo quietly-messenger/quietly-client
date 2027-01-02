@@ -307,7 +307,12 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         }
     }
 
-    internal fun problem(e: Exception): Problem = when {
+    internal fun problem(e: Exception): Problem {
+        device.failed(e)
+        return explain(e)
+    }
+
+    private fun explain(e: Exception): Problem = when {
         e is LinkRefused -> when (e.why) {
             LinkRefused.Why.NOT_A_CODE -> Problem.BAD_CODE
             LinkRefused.Why.OTHER_SERVER -> Problem.OTHER_SERVER

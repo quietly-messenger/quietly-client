@@ -76,6 +76,9 @@ class PhoneTest {
             override fun hasPush() = false
             override fun startPush(key: String?) = Unit
             override fun stopPush() = Unit
+            override fun failed(e: Exception) {
+                e.printStackTrace()
+            }
         }
         val core = Stretch(16 * 1024, 1, 1).let { weak -> RealCore(device, JnaLibrary.load(), weak, weak) }
 
@@ -117,7 +120,11 @@ class PhoneTest {
     }
 
     private fun type(field: BySelector, text: String) {
-        see(field).text = text
+        // Compose gives the name of a field to a node of its own inside the field. And a new field does not always take a text.
+        waitFor("\"$text\" in $field") {
+            see(field).let { if (it.className == EDIT_TEXT) it else it.parent }?.text = text
+            phone.wait(Until.hasObject(By.text(text)), 3000)
+        }
     }
 
     private fun pin(digits: String, ok: String) {
@@ -187,7 +194,7 @@ class PhoneTest {
         shot("05-empty")
 
         // The first chat.
-        tap(label(s.newChat))
+        tap(text(s.addContact))
         type(label(s.friendUsername), f.name)
         tap(text(s.write))
         type(label(s.messageHint), "Привіт! Їдемо в Карпати?")
@@ -248,5 +255,6 @@ class PhoneTest {
 
     private companion object {
         const val PIN = "482913"
+        const val EDIT_TEXT = "android.widget.EditText"
     }
 }

@@ -65,9 +65,15 @@ class LossyEngine(private val real: HttpClientEngine) : HttpClientEngine by real
     }
 }
 
+private val engines = AtomicInteger()
+
+/** One after the other the engine of the desktop app and that of the Android app. They do not behave alike in everything. */
+fun nextEngine(): HttpClientEngine =
+    if (engines.getAndIncrement() % 2 == 0) io.ktor.client.engine.okhttp.OkHttp.create { config { followRedirects(false) } } else HttpEngines.create()
+
 /** One installation of the app without its screens. */
 class TestUser(val name: String, val folder: Path = Files.createTempDirectory("quietly-$name"), private val key: ByteArray = ByteArray(32) { 5 }) {
-    val engineLine = LossyEngine(HttpEngines.create())
+    val engineLine = LossyEngine(nextEngine())
 
     /** Moves this device's clock. */
     var later = 0L

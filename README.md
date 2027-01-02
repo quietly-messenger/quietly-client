@@ -15,10 +15,12 @@ quantum computer one day.
 - **Search:** over all messages, names, photos, files and links, on the device alone.
 - **Lock:** a PIN of your own (digits or words), a fingerprint on Android if you want one, and a passphrase on a
   computer. A second PIN erases everything on the device. Ten wrong PINs do the same.
+- **Second device:** the phone links up to four more, by QR code or by a code that is copied, with six digits to compare
+  on both. They show what comes from then on. If the phone is lost, one of them can take its place with the recovery code.
 - **Notifications:** always just "New message". A locked app holds no keys and learns only that something has arrived,
   over its own connection or over UnifiedPush, and never through Google.
 
-Linking a second device to an account comes next. Groups, calls and read receipts are not planned for the first version.
+Groups, calls and read receipts are not planned for the first version.
 
 ## Parts
 
@@ -84,10 +86,12 @@ filled in. A profile lives in `~/.local/share/quietly/<profile>.v2` on Linux, `%
 
 | Where | How |
 |---|---|
-| Phone on a USB cable (recommended) | `tools/phone-server.sh 8080`, then `http://localhost:8080` in the app. Nothing travels over the network. |
-| Phone over Wi-Fi | `http://` and the computer's private address, for example `http://192.168.0.7:8080` |
-| Emulator | `http://10.0.2.2:8080` |
+| Phone on a USB cable, or an emulator | `tools/phone-server.sh 8080`, then `http://localhost:8080` in the app. Nothing travels over the network. |
+| Phone over Wi-Fi | `http://` and the computer's private address, for example `http://192.168.0.7:8080`. `make dev-server` is not reachable there: the server has to listen on that address and to have it in `SERVER_HOSTS`. |
 | TLS itself | your own certificate authority, installed on the phone |
+
+All who write to each other use the same address, because an account belongs to the name of its server: `localhost:8080`
+and `192.168.0.7:8080` are two different servers.
 
 Servers must be `https://`. Only development builds accept plain `http://`, and only for addresses that are not on the
 internet; the app shows a red mark then. A release build does not contain the code that allows it, and CI checks that.
@@ -106,6 +110,8 @@ tested against a real server, and left out without one:
 
 ```bash
 QUIETLY_TEST_SERVER=http://localhost:8080 ./gradlew :core:jvmTest :app:desktopTest
+tools/phone-server.sh 8080
+QUIETLY_PHONE_SERVER=http://localhost:8080 ./gradlew :app:connectedDebugAndroidTest   # goes through the screens of the app
 ```
 
 Use a throwaway server: the tests register accounts.

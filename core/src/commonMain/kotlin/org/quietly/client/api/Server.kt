@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
+import io.ktor.client.plugins.websocket.WebSocketException
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.header
@@ -18,6 +19,7 @@ import io.ktor.http.contentType
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readRemaining
 import io.ktor.websocket.Frame
+import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.readText
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -61,7 +63,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
             requestTimeoutMillis = 60_000
             socketTimeoutMillis = 60_000
         }
-        install(WebSockets) { maxFrameSize = MAX_ANSWER.toLong() }
+        install(WebSockets)
     }
 
     /** How far the server's clock is ahead of this device. A wrong clock here must not stop signed requests. */
@@ -172,6 +174,15 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
 
     // ---- sockets ----
 
+    /** OkHttp, and so Android, refuses this setting and ends the connection if it is made for the whole client. */
+    private fun WebSocketSession.limitFrames() = try {
+        maxFrameSize = MAX_ANSWER.toLong()
+    } catch (e: WebSocketException) {
+        // What is too long is thrown away by [text].
+    }
+
+    private fun Frame.text(): String? = if (this is Frame.Text && data.size <= MAX_ANSWER) readText() else null
+
     /** The sending side of an open socket. */
     fun interface Acks {
         suspend fun ack(ids: List<String>)
@@ -182,6 +193,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
         val path = "/v2/ws"
         val headers = signed(signer, "GET", path, ByteArray(0))
         http.webSocket(url.wsOrigin + path, { headers.forEach { (k, v) -> header(k, v) } }) {
+            limitFrames()
             coroutineScope {
                 val pings = launch {
                     while (true) {
@@ -192,9 +204,9 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
                 launch { onOpen { ids -> outgoing.send(Frame.Text(JSON.encodeToString(SocketAck.serializer(), SocketAck(ids)))) } }
                 try {
                     for (frame in incoming) {
-                        if (frame !is Frame.Text) continue
+                        val text = frame.text() ?: continue
                         val parsed = try {
-                            JSON.decodeFromString(SocketFrame.serializer(), frame.readText())
+                            JSON.decodeFromString(SocketFrame.serializer(), text)
                         } catch (e: IllegalArgumentException) {
                             continue
                         }
@@ -225,8 +237,9 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
             header("X-Quietly-Version", Quietly.PROTOCOL_VERSION)
             header("X-Quietly-Wake-Token", Encoding.b64url(token))
         }) {
+            limitFrames()
             onOpen()
-            for (frame in incoming) if (frame is Frame.Text && "\"wake\"" in frame.readText()) onWake()
+            for (frame in incoming) if ("\"wake\"" in frame.text().orEmpty()) onWake()
         }
     }
 

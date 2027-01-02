@@ -49,6 +49,11 @@ kotlin {
                 implementation(libs.sqlite.jdbc)
             }
         }
+        jvmTest.dependencies {
+            // Android's engine, so that the tests with a server find what it does in another way.
+            implementation(libs.ktor.client.okhttp)
+            implementation("com.squareup.okhttp3:okhttp") { version { strictly(libs.versions.okhttp.get()) } }
+        }
         androidMain {
             kotlin.srcDir("src/jvmCommon/kotlin")
             dependencies {

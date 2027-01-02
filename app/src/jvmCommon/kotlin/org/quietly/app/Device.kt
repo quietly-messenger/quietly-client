@@ -60,6 +60,9 @@ interface Device {
 
     /** Asks that app for an endpoint. [key] is the key of the server, which the endpoint is for. */
     fun startPush(key: String?) {}
+    /** What stood behind an answer that the user sees in one short sentence. Only tests listen. */
+    fun failed(e: Exception) = Unit
+
     fun stopPush() {}
 
     /** Everything was erased: notifications, services and keys outside [folder] go as well. */

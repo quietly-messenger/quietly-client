@@ -59,17 +59,19 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build the tests before the emulator starts
-        run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest :core:assembleDebugAndroidTest
       - name: Run the tests on an emulator
-        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest
+        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest :core:connectedDebugAndroidTest
       - name: Show what the tests printed
         if: always()
-        run: find tools -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
+        run: find tools core -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: device-reports
           path: |
             emulator.log
+            core/build/outputs/androidTest-results/
+            core/build/reports/androidTests/
             tools/phone-check/build/outputs/androidTest-results/
             tools/phone-check/build/reports/androidTests/

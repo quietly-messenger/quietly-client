@@ -20,6 +20,18 @@ kotlin {
     }
 
     sourceSets {
+        // The same database tests run on desktop and, as instrumented tests, on an Android device.
+        jvmTest {
+            kotlin.srcDir("src/storeTest/kotlin")
+        }
+        androidInstrumentedTest {
+            kotlin.srcDir("src/storeTest/kotlin")
+            dependencies {
+                implementation(kotlin("test-junit"))
+                implementation(libs.androidx.test.runner)
+                implementation(libs.androidx.test.junit)
+            }
+        }
         commonMain.dependencies {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
@@ -34,6 +46,7 @@ kotlin {
             dependencies {
                 implementation(libs.jna)
                 implementation(libs.ktor.client.java)
+                implementation(libs.sqlite.jdbc)
             }
         }
         androidMain {
@@ -42,6 +55,8 @@ kotlin {
                 // The AAR carries JNA's native dispatch library for each Android ABI.
                 implementation("${libs.jna.get()}@aar")
                 implementation(libs.ktor.client.okhttp)
+                implementation(libs.sqlcipher.android)
+                implementation(libs.androidx.sqlite)
                 // OkHttp 5.5 needs compileSdk 37 (AGP 9); pin a release that builds with compileSdk 36.
                 implementation("com.squareup.okhttp3:okhttp") { version { strictly(libs.versions.okhttp.get()) } }
             }
@@ -54,6 +69,7 @@ android {
     compileSdk = 36
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

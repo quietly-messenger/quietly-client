@@ -50,7 +50,7 @@ object AndroidPictures : Pictures {
         o.inJustDecodeBounds = false
         o.inPreferredConfig = Bitmap.Config.ARGB_8888
         o.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
-        o.inSampleSize = generateSequence(1) { it * 2 }.last { it == 1 || it * s <= 1f && it <= 16 }
+        o.inSampleSize = listOf(16, 8, 4, 2).firstOrNull { it * s <= 1f } ?: 1
         val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return null
         val upright = Matrix().apply {
             setScale(rawW.toFloat() / raw.width, rawH.toFloat() / raw.height)

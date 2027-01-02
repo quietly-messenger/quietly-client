@@ -22,7 +22,12 @@ jobs:
           go-version: "1.27.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Test the core and the screens and build the desktop app
-        run: ./gradlew --no-daemon :core:jvmTest :ui:jvmTest :demo:desktopTest :dev-http:test :app:desktopTest :app:createDistributable
+        run: tools/ci/server.sh ./gradlew --no-daemon :core:jvmTest :ui:jvmTest :demo:desktopTest :dev-http:test :app:desktopTest :app:createDistributable
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-reports
+          path: "**/build/reports/tests/"
       - name: Check that the desktop package has no development code
         run: tools/ci/check-release.sh desktop
   android:
@@ -61,7 +66,7 @@ jobs:
       - name: Build the tests before the emulator starts
         run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest :core:assembleDebugAndroidTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Run the tests on an emulator
-        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest :core:connectedDebugAndroidTest :app:connectedDebugAndroidTest
+        run: tools/ci/emulator.sh tools/ci/server.sh tools/ci/phone.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest :core:connectedDebugAndroidTest :app:connectedDebugAndroidTest
       - name: Show what the tests printed
         if: always()
         run: find tools core app -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
@@ -74,6 +79,7 @@ jobs:
             core/build/outputs/androidTest-results/
             core/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+            app/build/outputs/connected_android_test_additional_output/
             app/build/reports/androidTests/
             tools/phone-check/build/outputs/androidTest-results/
             tools/phone-check/build/reports/androidTests/

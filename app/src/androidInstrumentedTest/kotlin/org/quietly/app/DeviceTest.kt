@@ -52,7 +52,7 @@ class DeviceTest {
         return jpeg.copyOf(2) + byteArrayOf(0xff.toByte(), 0xe1.toByte(), 0, (body.size + 2).toByte()) + body + jpeg.copyOfRange(2, jpeg.size)
     }
 
-    @Test
+    @Test(timeout = 120_000)
     fun allOrientationsStandUprightAndNothingElseRemains() {
         val upright = picture(1200, 800)
         for (o in 1..8) {
@@ -75,7 +75,7 @@ class DeviceTest {
         assertArrayEquals(floatArrayOf(0f, 0f), at, 0.01f) // becomes the top left
     }
 
-    @Test
+    @Test(timeout = 120_000)
     fun sizesAndRefusals() {
         val big = AndroidPictures.prepare(jpeg(picture(5000, 2500)))!!
         assertEquals(2048 to 1024, big.width to big.height)
@@ -90,7 +90,7 @@ class DeviceTest {
         assertNull(AndroidPictures.decode(bomb, 256))
     }
 
-    @Test
+    @Test(timeout = 120_000)
     fun theSmallFileIsReadableOnlyHere() {
         val device = AndroidDevice(context)
         val sealed = device.seal("server and token".toByteArray())
@@ -101,7 +101,7 @@ class DeviceTest {
         assertNull(device.unseal(ByteArray(3)))
     }
 
-    @Test
+    @Test(timeout = 120_000)
     fun theAppStartsWithoutAnAccountAndWithoutAConnection() {
         val core = context.quietly.core
         val end = System.currentTimeMillis() + 60_000

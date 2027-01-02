@@ -48,6 +48,7 @@ kotlin {
         androidInstrumentedTest.dependencies {
             implementation(libs.androidx.test.runner)
             implementation(libs.androidx.test.junit)
+            implementation(libs.androidx.test.uiautomator)
         }
         val desktopMain by getting {
             kotlin.srcDir("src/jvmCommon/kotlin")
@@ -73,6 +74,8 @@ android {
         versionName = "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // As the phone sees it, for example http://localhost:8080 after "adb reverse tcp:8080 tcp:8080".
+        System.getenv("QUIETLY_PHONE_SERVER")?.let { testInstrumentationRunnerArguments["server"] = it }
     }
     sourceSets["main"].jniLibs.srcDir(rootProject.layout.projectDirectory.dir("native/build/android"))
     compileOptions {

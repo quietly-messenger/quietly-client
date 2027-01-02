@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -116,6 +117,17 @@ private fun Preview(ui: AppUi, chat: ChatItem, picks: List<Pick>, state: ChatSta
         ui.core.discard(items.toList())
         ui.closeOverlay()
     }
+    var sent by remember { mutableStateOf(false) }
+    val send = {
+        if (ready && items.isNotEmpty() && !sent) {
+            sent = true
+            val reply = state.reply?.id
+            state.reply = null
+            ui.closeOverlay()
+            ui.scope.launch { state.conversation.sendPrepared(items.toList(), caption.text.toString().trim(), reply) }
+        }
+    }
+    val focus = if (ui.host.phone) null else rememberFocus() // on a phone the keyboard would cover the photo
     val item = items.getOrNull(at)
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(
@@ -167,13 +179,17 @@ private fun Preview(ui: AppUi, chat: ChatItem, picks: List<Pick>, state: ChatSta
             }
         }
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = LocalBars.current.bottom + 8.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Q.c.s1)) { TextArea(caption, s.caption, Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp)) }
-            RoundButton(Icons.ArrowUpward, s.send, true, ready && items.isNotEmpty()) {
-                val reply = state.reply?.id
-                state.reply = null
-                ui.closeOverlay()
-                ui.scope.launch { state.conversation.sendPrepared(items.toList(), caption.text.toString().trim(), reply) }
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Q.c.s1)) {
+                TextArea(
+                    caption, s.caption,
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp).then(if (focus != null) Modifier.focusRequester(focus) else Modifier).onPreviewKeyEvent { e ->
+                        val go = focus != null && e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter) && !e.isShiftPressed
+                        if (go) send()
+                        go
+                    },
+                )
             }
+            RoundButton(Icons.ArrowUpward, s.send, true, ready && items.isNotEmpty(), onClick = send)
         }
     }
 }

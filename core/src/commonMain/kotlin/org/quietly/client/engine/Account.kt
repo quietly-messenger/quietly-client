@@ -54,6 +54,9 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     var recovery by Blob("recovery")
     var recoverySaved by Number("recovery_saved")
 
+    /** When [recovery] was made. 0 if the user has typed it. */
+    var recoveryAt by Number("recovery_at")
+
     /** The pinned account key and device list of this account. */
     var aik by Blob("aik")
     var list by Blob("list")
@@ -102,6 +105,10 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** The version of a list with which the server refused to be repaired. */
     var repairRefused by Number("repair_refused")
     var introPending by Number("intro_pending")
+
+    /** When another device took over the account with the code, and whether contacts do not accept that. */
+    var tookOverAt by Number("took_over_at")
+    var notAccepted by Number("not_accepted")
 
     /** When prekeys were uploaded again because the server had older ones. */
     var healedAt by Number("healed_at")

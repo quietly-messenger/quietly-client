@@ -77,7 +77,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         MessageStore(db) { it }
         val account = Account(db, crypto)
         val info = server.info()
-        val at = server.time()
+        val at = server.signingTime()
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, userId) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, 1, at)
@@ -92,6 +92,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.contactToken = crypto.random(32)
             account.contactVersion = 1
             account.unanswered = 1
+            account.recoveryAt = now()
             account.arrived = "NEW"
             upkeep(db, account, server).addPrekeys(now())
         }
@@ -172,7 +173,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     suspend fun restore(db: SqlDatabase, server: Server, r: Recovered, keep: Set<Int>) {
         MessageStore(db) { it }
         val account = Account(db, crypto)
-        val at = server.time()
+        val at = server.signingTime()
         val userId = r.claim.userId
         val id = crypto.newDeviceId(r.claim.list.list, emptyList(), Change.RESTORE)
         val device = fresh(userId, r.claim.aik, id, at)
@@ -224,7 +225,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     suspend fun reset(db: SqlDatabase, server: Server, r: Recovered) {
         MessageStore(db) { it }
         val account = Account(db, crypto)
-        val at = server.time()
+        val at = server.signingTime()
         val userId = r.claim.userId
         val id = crypto.newDeviceId(r.claim.list.list, emptyList(), Change.RESET)
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
@@ -240,6 +241,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.list = list.list
             account.listSignature = list.signature
             account.newTokens()
+            account.recoveryAt = now()
             account.arrived = "RESTORED"
             account.unanswered = Account.RESET
             upkeep(db, account, server).addPrekeys(now())
@@ -253,7 +255,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     internal fun resetHere(db: SqlDatabase, server: Server, r: Recovered?) {
         val account = Account(db, crypto)
         val ledger = Ledger(db, crypto)
-        val at = server.time()
+        val at = server.signingTime()
         val userId = Encoding.uuidToBytes(account.userId!!)
         val oldCode = r?.code ?: checkNotNull(account.recovery) { "only the main device has the code" }
         val current = r?.claim ?: account.state()
@@ -282,6 +284,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.self = device.self
             account.recovery = recovery
             account.recoverySaved = 0
+            account.recoveryAt = now()
             account.aik = aik
             account.keepRecord(id, device.record)
             account.list = list.list

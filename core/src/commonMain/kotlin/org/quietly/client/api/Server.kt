@@ -35,6 +35,9 @@ import org.quietly.client.Quietly
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.text.sanitizeForDisplay
 
+/** This device and the server do not agree about the time, and something was about to be signed with it. */
+class ClockWrong : Exception("the clocks are more than five minutes apart")
+
 /** An error that the server names (PROTOCOL.md §14). Branch on [code], never on [message]. */
 class ApiException(
     val status: Int,
@@ -72,6 +75,14 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
 
     /** The server's time, for everything that the server checks against its clock. */
     fun time(): Long = nowMs() + clockOffset
+
+    /** A list is signed with the time in it, and contacts keep the newest one. So the two clocks have to agree (§3.3). */
+    val clockRight: Boolean get() = clockOffset in -CLOCK_MS..CLOCK_MS
+
+    fun signingTime(): Long {
+        if (!clockRight) throw ClockWrong()
+        return time()
+    }
 
     /** How far the clock of this device is behind the server's, as of the last answer. */
     val clockDifference: Long get() = clockOffset
@@ -341,6 +352,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
         /** More than the 4 MiB of content that one fetch holds, as base64. */
         private const val MAX_ANSWER = 8 * 1024 * 1024
         private const val FETCH = 100
+        private const val CLOCK_MS = 5 * 60_000L
         private const val PING_MS = 30_000L
         private const val CLOSE_MS = 500L
         private const val TOKEN = "X-Quietly-Delivery-Token"

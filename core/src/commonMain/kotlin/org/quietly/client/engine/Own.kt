@@ -62,6 +62,11 @@ internal class Own(
         val records = answer?.records
         if (answer != null) account.resets = answer.resets
         val known = account.list?.let { crypto.listInfo(it).devices.map { d -> d.id }.toSet() }
+        val main = account.list?.let { crypto.listInfo(it).devices.single { d -> d.primary }.id }
+        if (main != null && v.list.devices.none { it.id == main }) {
+            account.tookOverAt = now()
+            account.notAccepted = 0
+        }
         account.list = list.list
         account.listSignature = list.signature
         val ids = v.list.devices.map { it.id }.distinct()

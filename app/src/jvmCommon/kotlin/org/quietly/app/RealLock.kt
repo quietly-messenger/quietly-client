@@ -32,6 +32,7 @@ class RealLock internal constructor(private val core: RealCore) : Lock {
         pinKind = kind(), fingerprint = app.fingerOn, fingerprintPossible = app.fingerPossible, autoLock = autoLock(s), wipeAfterTen = app.eraseAfterTen,
         hideContents = s.store.setting(HIDE) != "0", duress = app.hasErasePin, countedInHardware = app.countedInHardware,
         codeSaved = s.engine.recoveryCode == null || s.engine.recoverySaved,
+        codeSinceMs = s.engine.recoveryAt,
     )
 
     private fun autoLock(s: Session) = s.store.setting(AUTO)?.toIntOrNull()?.takeIf { it in MINUTES.indices } ?: DEFAULT

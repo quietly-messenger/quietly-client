@@ -110,6 +110,45 @@ class LinkTest {
         assertEquals(0L, phone.db.query("SELECT count(*) FROM early") { it.long(0) }.single())
     }
 
+    /** A friend who saw a kept device go refuses the new list for good, and nobody but the computer can notice (§3.5). */
+    @Test
+    fun aFriendWhoKeepsToTheOldListIsNoticed() {
+        val phone = user("alice")
+        val bob = user("bob")
+        friends(phone, bob)
+        val pc = phone.linked("ПК")
+        val (a, b) = phone.engine.me to bob.engine.me
+        bob.knows(a, devices = 2)
+        bob.reaches(a, "to both", pc to b)
+        val code = phone.engine.recoveryCode!!
+        phone.offline()
+        bob.engineLine.block = { "/identity/" in it.url.encodedPath }
+        runBlocking { pc.engine.becomeMain(pc.engine.checkRecovery(code), emptySet()) }
+        pc.reaches(b, "I am the main one now", bob to a)
+        pc.waitFor("a receipt") { pc.messages(b).last { it.outgoing }.status == MessageStatus.DELIVERED }
+        bob.reaches(a, "I have not heard of that", pc to b)
+        assertEquals(false, pc.engine.notAccepted.value)
+        pc.later = 2 * DAY
+        bob.reaches(a, "still not", pc to b)
+        pc.waitFor("the notice") { pc.engine.notAccepted.value }
+        bob.later = 3 * DAY
+        bob.engineLine.block = { false }
+        pc.reaches(b, "look again", bob to a)
+        bob.waitFor("one device") { bob.db.query("SELECT count(*) FROM devices WHERE user_id = ? AND peer IS NOT NULL", a) { it.long(0) }.single() == 1L }
+        bob.reaches(a, "now I see", pc to b)
+        pc.waitFor("no notice") { !pc.engine.notAccepted.value }
+    }
+
+    @Test
+    fun aWrongClockSignsNothing() {
+        val u = TestUser(TestUser.name("alice")).also(users::add)
+        u.later = 10 * MINUTE
+        assertFailsWith<org.quietly.client.api.ClockWrong> { u.register() }
+        u.later = 2 * MINUTE
+        u.db.close()
+        u.register().online()
+    }
+
     @Test
     fun bothDevicesShowTheSameChat() {
         val phone = user("alice")

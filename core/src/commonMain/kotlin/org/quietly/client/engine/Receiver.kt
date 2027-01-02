@@ -293,9 +293,23 @@ internal class Receiver(
     private fun handle(user: String, device: Int, content: Incoming, serverTs: Long) {
         val person = people.find(user)
         content.ownList?.let { if (person != null && newer(it, person.listRef)) refresh += user }
-        content.ourList?.let { if (newer(it, account.listInfo().ref)) refresh += account.userId!! }
+        content.ourList?.let {
+            val ours = account.listInfo().ref
+            if (newer(it, ours)) refresh += account.userId!!
+            if (user != account.userId && account.tookOverAt > 0) account.notAccepted = if (it != ours && !newer(it, ours) && knowsBetter(user)) 1 else 0
+        }
         contents.receive(user, device, content, serverTs)
     }
+
+    /**
+     * Whether this contact should know our list by now: a day has gone by since another device took over, and they had
+     * something from us since. If they still name the old one, they refuse the new one, because it has a device that they
+     * saw removed (§3.5).
+     */
+    private fun knowsBetter(user: String): Boolean = now() - account.tookOverAt > DAY && db.query(
+        "SELECT 1 FROM receipts_in r JOIN contents c ON c.id = r.content WHERE c.user_id = ? AND c.created_at > ? AND r.at < ? LIMIT 1",
+        user, account.tookOverAt, now() - HOUR,
+    ) { true }.isNotEmpty()
 
     private fun newer(theirs: String, known: String?): Boolean {
         val v = theirs.substringBefore(':').toLongOrNull() ?: return false

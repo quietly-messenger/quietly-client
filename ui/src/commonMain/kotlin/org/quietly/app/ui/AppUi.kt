@@ -51,6 +51,8 @@ sealed class Route(val pane: Pane) {
     /** [here]: this linked computer becomes the main device. */
     data class Restore(val here: Boolean = false) : Route(Pane.SOLO)
     data class Lost(val here: Boolean, val offer: RestoreOffer) : Route(Pane.SOLO)
+    /** Before every reset: with a code that was replaced it would lock the account for good (PROTOCOL.md §3.6). */
+    data class NewerCode(val from: ResetFrom) : Route(Pane.SOLO)
     data class Keep(val here: Boolean, val offer: RestoreOffer) : Route(Pane.SOLO)
     data object WaitForLink : Route(Pane.SOLO)
     data class Making(val what: Work) : Route(Pane.SOLO)
@@ -76,6 +78,7 @@ sealed class Route(val pane: Pane) {
 
 enum class Work { REGISTER, CHECK_CODE, RESTORE, NEW_KEYS, LINK }
 enum class CodeStep { SHOW, FRESH, CHECK }
+enum class ResetFrom { NEW_DEVICE, LINKED, SETTINGS }
 enum class PinStep { NEW, REPEAT, CURRENT, BEFORE_LINK, DURESS_NEW, DURESS_REPEAT }
 enum class PhraseStep { START, AFTER_FIVE, NEW, REPEAT, CURRENT, DURESS_NEW, DURESS_REPEAT }
 
@@ -222,6 +225,8 @@ class AppUi(
     fun push(route: Route) {
         closeOverlay()
         if (route is Route.Chat) {
+            // A conversation is open in one place. An older page of it would not hear of new messages.
+            stack.removeAll { (it.route as? Route.Chat)?.id == route.id }
             if (wide) {
                 stack.removeAll { it.route.pane == Pane.CHAT || it.route.pane == Pane.SIDE || it.route is Route.Add }
             } else if (route.at == null) {
@@ -332,6 +337,7 @@ class AppUi(
         Problem.NOT_SECURE -> strings.addressNotSecure
         Problem.CODE_REPLACED -> strings.codeReplaced
         Problem.NO_PUSH_APP -> strings.noPushApp
+        Problem.CLOCK -> strings.clockWrong
         Problem.BAD_CODE -> strings.notQuietlyCode
         Problem.EXPIRED -> strings.linkExpired
         Problem.CODE_USED -> strings.linkUsed

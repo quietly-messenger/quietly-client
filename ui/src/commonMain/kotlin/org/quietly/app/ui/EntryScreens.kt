@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -325,9 +326,34 @@ fun LostScreen(ui: AppUi, page: Page) {
             if (route.offer.linked.isEmpty()) ui.restore(route.here, emptySet()) else ui.push(Route.Keep(route.here, route.offer))
         })
         Line()
-        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = {
-            // A server that went back to an old state takes an old code again, and new keys made with it cannot be undone.
-            if (route.here) ui.restoreWithNewKeys(true) else ui.ask(s.newestCodeAsk, s.newestCodeText, s.newestCodeYes) { ui.restoreWithNewKeys(false) }
+        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = { ui.push(Route.NewerCode(if (route.here) ResetFrom.LINKED else ResetFrom.NEW_DEVICE)) })
+    }
+}
+
+/** A server that was set back takes a replaced code again, and then new keys would lock every friend out of the account. */
+@Composable
+fun NewerCodeScreen(ui: AppUi, from: ResetFrom) {
+    val s = Q.s
+    val security by ui.core.security.collectAsState()
+    val since = security.codeSinceMs?.takeIf { from == ResetFrom.SETTINGS }
+    Solo("", ui) {
+        Form(bottom = 6.dp) {
+            Title(s.newerCodeTitle)
+            if (since != null) Para(strong(s.newerCodeHere + " " to false, s.date(momentOf(since), withYear = true) to true, ". " + s.newerCodeText to false)) else Para(s.newerCodeTyped)
+        }
+        SettingRow(Icons.Check, s.newerCodeNo, s.newerCodeNoText, tall = true, onClick = {
+            if (from == ResetFrom.SETTINGS) ui.ask(s.replaceAsk, s.replaceText, s.replace) { ui.replaceCode() } else ui.restoreWithNewKeys(from == ResetFrom.LINKED)
+        })
+        Line()
+        SettingRow(Icons.Key, s.newerCodeYes, s.newerCodeYesText, tall = true, onClick = {
+            if (from == ResetFrom.SETTINGS) {
+                ui.back()
+                ui.say(s.newerCodeStop)
+            } else {
+                // Back to where the code is typed.
+                ui.stack.removeAll { it.route is Route.NewerCode || it.route is Route.Lost }
+                ui.say(s.newerCodeType)
+            }
         })
     }
 }

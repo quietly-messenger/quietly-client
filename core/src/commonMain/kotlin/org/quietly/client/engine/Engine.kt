@@ -118,6 +118,9 @@ class Engine(
     /** Messages that the server refused because the queue was full. */
     val gap: StateFlow<Gap?> = _gap
 
+    /** Friends do not accept the device that took over the account, because of one that stayed with it. */
+    val notAccepted = MutableStateFlow(account.notAccepted == 1L)
+
     /** The clock of this device is more than a day wrong. Nothing is deleted by age then (§5.5). */
     val clockWrong: StateFlow<Boolean> = upkeep.clockWrong
 
@@ -128,7 +131,7 @@ class Engine(
     private fun trouble() = when (account.alarm) {
         Upkeep.KEY_CHANGED -> Trouble.KEY_CHANGED
         Upkeep.REMOVED -> Trouble.REMOVED
-        Upkeep.FORKED, Upkeep.NOT_REPAIRED -> Trouble.NEEDS_CODE
+        Upkeep.NOT_REPAIRED -> Trouble.NEEDS_CODE
         else -> null
     }
 
@@ -269,6 +272,7 @@ class Engine(
                 lookAgain.trySend(Unit)
             }
         }
+        notAccepted.value = account.notAccepted == 1L
         contents.files.toList().also { contents.files.clear() }.forEach(vault::delete)
         contents.news.toList().also { contents.news.clear() }.forEach { _news.tryEmit(it) }
         ring()
@@ -640,6 +644,9 @@ class Engine(
         set(v) {
             account.recoverySaved = if (v) 1 else 0
         }
+
+    /** When the code was made, or null if the user has typed it here and only the paper knows. */
+    val recoveryAt: Long? get() = account.recoveryAt.takeIf { it > 0 && account.recovery != null }
     var arrived: String?
         get() = account.arrived
         set(v) {

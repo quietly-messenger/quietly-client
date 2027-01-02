@@ -124,7 +124,7 @@ class LinkToMain internal constructor(
         val id = crypto.newDeviceId(account.list!!, emptyList(), Change.ORDINARY)
         try {
             val record = crypto.linkRecord(state, id, server.time())
-            val list = crypto.nextList(account.recovery!!, account.aik!!, account.signed, server.time(), listOf(record), emptyList(), info.devices.first { it.primary }.id)
+            val list = crypto.nextList(account.recovery!!, account.aik!!, account.signed, server.signingTime(), listOf(record), emptyList(), info.devices.first { it.primary }.id)
             db.transaction {
                 account.keepRecord(id, record)
                 db.execute("INSERT OR REPLACE INTO device_names (device_id, name) VALUES (?, ?)", id, deviceName)

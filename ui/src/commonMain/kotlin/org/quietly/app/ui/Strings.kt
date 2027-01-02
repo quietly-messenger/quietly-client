@@ -605,6 +605,10 @@ class Strings(val english: Boolean) {
         "Запиши поруч нік і сервер, бо сам код акаунта не знайде:",
         "Write your username and server next to it, because the code alone cannot find the account:",
     )
+    val writeNextDate = t(
+        "Запиши поруч нік, сервер і дату, бо сам код акаунта не знайде:",
+        "Write your username, server and the date next to it, because the code alone cannot find the account:",
+    )
     val codeIsAccount = t(
         "З цим кодом будь-хто забере твій акаунт. Не фотографуй його й нікому не надсилай.",
         "Anyone with this code can take your account. Do not photograph it or send it to anyone.",
@@ -653,8 +657,8 @@ class Strings(val english: Boolean) {
     val codeReplaced = t("Цей код уже замінено новим. Пошукай новіший запис.", "This code was replaced by a newer one. Look for a more recent note.")
     val codeNotThisAccount = t("Цей код не від цього акаунта. Перевір, чи це той папірець.", "This code is not for this account. Check that it is the right paper.")
     fun codeNotThisUser(user: String) = t(
-        "Цей код не від ніка @$user. Перевір нік або візьми інший папірець.",
-        "This code is not for @$user. Check the username or find the right paper.",
+        "Цей код не від ніка @$user, або сервер повернувся до старого стану. Перевір нік. Старіший код не пробуй, краще відкрий Quietly на своєму іншому пристрої.",
+        "This code is not for @$user, or the server went back to an old state. Check the username. Do not try an older code. Use another device of yours if you have one.",
     )
     fun restoreNoUser(user: String) = t(
         "Ніка @$user немає на цьому сервері. Перевір нік і сервер.",
@@ -682,12 +686,29 @@ class Strings(val english: Boolean) {
         "Загублено, зламано, стерто або лежить у тебе. Друзі побачать лише рядок про новий пристрій.",
         "Lost, broken, erased or still with you. Friends only see a line about a new device.",
     )
-    val newestCodeAsk = t("Це твій останній код?", "Is this your latest code?")
-    val newestCodeText = t(
-        "Якщо Quietly вже давав тобі новіший код, повернись і введи його. Нові ключі, створені зі старим кодом, закриють акаунт для друзів.",
-        "If Quietly has given you a newer code, go back and enter that one. New keys made with an old code would lock your friends out of the account.",
+    val newerCodeTitle = t("Чи є в тебе новіший код?", "Do you have a newer code?")
+    val newerCodeHere = t("Код на цьому пристрої від", "The code on this device is from")
+    val newerCodeText = t(
+        "Глянь на дату біля коду на папері. Якщо замінити вже замінений код, друзі більше не приймуть твій акаунт.",
+        "Look at the date next to the code on paper. If a code is replaced a second time, friends will never accept your account again.",
     )
-    val newestCodeYes = t("Так, останній", "Yes, the latest")
+    val newerCodeTyped = t(
+        "Глянь на дати біля кодів на папері. Якщо замінити вже замінений код, друзі більше не приймуть твій акаунт.",
+        "Look at the dates next to the codes on paper. If a code is replaced a second time, friends will never accept your account again.",
+    )
+    val newerCodeNo = t("Ні, це останній", "No, this is the latest")
+    val newerCodeNoText = t("Створимо нові ключі й новий код.", "We make new keys and a new code.")
+    val newerCodeYes = t("Так, є новіший", "Yes, there is a newer one")
+    val newerCodeYesText = t("Тоді нові ключі не потрібні.", "Then no new keys are needed.")
+    val newerCodeStop = t(
+        "Код не замінено. Відкрий Quietly на пристрої, який показав новіший код.",
+        "The code was not replaced. Open Quietly on the device that showed you the newer code.",
+    )
+    val newerCodeType = t("Введи новіший код", "Enter the newer code")
+    val clockWrong = t(
+        "Годинник цього пристрою відстає або поспішає. Вистав точний час і спробуй ще раз.",
+        "The clock of this device is slow or fast. Set the right time and try again.",
+    )
     val lostYes = t("Міг, або я не знаю", "Yes, or I am not sure")
     val lostYesText = t(
         "Або хтось бачив код. Створимо нові ключі й новий код, інші пристрої доведеться прив’язати знову, а друзі побачать новий код безпеки.",
@@ -838,6 +859,10 @@ class Strings(val english: Boolean) {
     val troubleClock = t(
         "Годинник цього пристрою помиляється більш ніж на добу. Перевір дату й час у налаштуваннях.",
         "The clock of this device is wrong by more than a day. Check the date and time in its settings.",
+    )
+    val troubleNotAccepted = t(
+        "Друзі не пишуть на твій новий основний пристрій: після відновлення лишився такий, який уже колись відв’язували. Відв’яжи на основному ті, що лишились.",
+        "Friends do not write to your new main device: one that had been removed before was kept when you restored. Remove the kept ones on the main device.",
     )
     val troubleGap = t(
         "Поки тебе не було, скринька переповнилася, і частина повідомлень не дійшла. Попроси надіслати їх ще раз.",

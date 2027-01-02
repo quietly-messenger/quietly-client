@@ -63,7 +63,7 @@ expect fun elapsedMs(): Long
 class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, english: Boolean, private val fast: Boolean = false) : AppCore {
     override val stage = MutableStateFlow<Stage>(Stage.Starting)
     override val network = MutableStateFlow(Network.ONLINE)
-    override val security = MutableStateFlow(SecurityState())
+    override val security = MutableStateFlow(SecurityState(codeSinceMs = DEMO_NOW - 31 * DAY))
     override val chats = MutableStateFlow<List<ChatItem>?>(null)
     override val devices = MutableStateFlow<List<DeviceItem>>(emptyList())
     override val linkedNotice = MutableStateFlow<DeviceItem?>(null)
@@ -415,7 +415,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
     }
 
     override fun recoveryLater() {
-        security.value = security.value.copy(codeSaved = false)
+        security.value = security.value.copy(codeSaved = false, codeSinceMs = DEMO_NOW)
     }
 
     override suspend fun resetIdentity(): Answer<Unit> {
@@ -467,7 +467,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         people = mutableListOf()
         talks.clear()
         publish()
-        security.value = SecurityState()
+        security.value = SecurityState(codeSinceMs = DEMO_NOW)
         linkedNotice.value = null
         devices.value = listOf(mainPhone(phone))
         pin = PIN

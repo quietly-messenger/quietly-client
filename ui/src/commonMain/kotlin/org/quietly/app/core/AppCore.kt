@@ -98,6 +98,9 @@ enum class Trouble {
 
     /** The date or time of this device is wrong by more than a day. */
     CLOCK,
+
+    /** Friends refuse the device that took over, because of another one that stayed. */
+    NOT_ACCEPTED,
 }
 
 sealed interface Stage {
@@ -129,7 +132,7 @@ sealed interface Answer<out T> {
     data class No(val why: Problem) : Answer<Nothing>
 }
 
-enum class Problem { NETWORK, LIMIT, NOT_FOUND, TAKEN, INVITE, CLOSED, YOURSELF, VERSION, NOT_SECURE, CODE_REPLACED, CODE_OTHER_USER, BAD_CODE, EXPIRED, CODE_USED, OTHER_SERVER, TOO_MANY_DEVICES, NO_PUSH_APP, OTHER }
+enum class Problem { NETWORK, LIMIT, NOT_FOUND, TAKEN, INVITE, CLOSED, YOURSELF, VERSION, NOT_SECURE, CODE_REPLACED, CODE_OTHER_USER, BAD_CODE, EXPIRED, CODE_USED, OTHER_SERVER, TOO_MANY_DEVICES, NO_PUSH_APP, CLOCK, OTHER }
 
 enum class ScanResult { VERIFIED, DIFFERENT, NOT_OURS, FAILED }
 
@@ -197,6 +200,9 @@ data class SecurityState(
     val duress: Boolean = false,
     val countedInHardware: Boolean = false,
     val codeSaved: Boolean = true,
+
+    /** When the recovery code was made. Null if this device got it from the user and cannot know. */
+    val codeSinceMs: Long? = null,
 )
 
 /** Wrong tries so far, counted for the lock screen and for questions inside the app together. */

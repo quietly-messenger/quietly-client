@@ -191,13 +191,14 @@ internal class Upkeep(
         val info = r.verified.list
         check(info.devices.any { it.id == me }) { "this device is not in the account" }
         val gone = info.devices.map { it.id }.distinct().filter { it != me && it !in keep }
-        val list = crypto.nextList(r.code, r.claim.aik, r.claim.list, server.time(), emptyList(), gone, me, Change.RESTORE)
+        val list = crypto.nextList(r.code, r.claim.aik, r.claim.list, server.signingTime(), emptyList(), gone, me, Change.RESTORE)
         db.transaction {
             if (r.verified.listChanged) own.take(r.verified, r.claim.list, r.claim)
             account.alarm = 0
             account.repairRefused = 0
             account.nextRestores = 1
             account.nextRecovery = r.code
+            account.recoveryAt = 0
             account.nextList = list.list
             account.nextListSignature = list.signature
             account.recoverySaved = 1
@@ -211,7 +212,7 @@ internal class Upkeep(
         sendPending()
         val info = account.listInfo()
         if (info.devices.none { it.id == id }) return
-        publish(crypto.nextList(recovery, account.aik!!, account.signed, server.time(), emptyList(), listOf(id), info.devices.first { it.primary }.id))
+        publish(crypto.nextList(recovery, account.aik!!, account.signed, server.signingTime(), emptyList(), listOf(id), info.devices.first { it.primary }.id))
         db.transaction {
             db.execute("DELETE FROM device_names WHERE device_id = ?", id)
             if (account.linking == id.toLong()) account.linking = 0
@@ -221,7 +222,7 @@ internal class Upkeep(
     /** A linked device that never arrived would keep one of five places (§12.1). */
     private suspend fun checkLinked() {
         val id = account.linking.toInt()
-        if (id == 0 || now() - account.linkingSince < Rules.LINK_WAIT) return
+        if (id == 0 || now() - account.linkingSince < Rules.LINK_WAIT || !server.clockRight) return
         try {
             server.bundle(account.userId!!, id)
             account.linking = 0
@@ -274,7 +275,7 @@ internal class Upkeep(
     private suspend fun refreshList() {
         val recovery = account.recovery ?: return
         val info = account.listInfo()
-        if (now() - info.issuedAtMs < Rules.LIST_REFRESH || account.nextList != null) return
+        if (now() - info.issuedAtMs < listRefresh || account.nextList != null || !server.clockRight) return
         publish(crypto.nextList(recovery, account.aik!!, account.signed, server.time(), emptyList(), emptyList(), info.devices.single { it.primary }.id))
     }
 
@@ -297,16 +298,17 @@ internal class Upkeep(
         val (standing, missing) = try {
             crypto.compareAccount(mine, claim)
         } catch (x: CryptoException) {
-            // Two lists of one version: once may be a list of our own whose answer is still on its way.
-            if (x.code == CryptoException.LIST_FORKED && account.nextList == null) account.alarm = FORKED
-            // Otherwise the answer is simply false. Nothing here changes because of it.
-            return false
+            // Otherwise the answer is simply false, and nothing here changes because of it.
+            if (x.code != CryptoException.LIST_FORKED) return false
+            // Two lists of one version. One may be a list of our own whose answer is still on its way.
+            if (account.nextList != null) return false
+            return repair(mine, claim, null)
         }
         when (standing) {
             Standing.SERVER_OLDER -> return repair(mine, claim, missing)
             Standing.PARTED -> account.alarm = KEY_CHANGED
             Standing.SAME, Standing.SERVER_NEWER -> {
-                if (account.alarm == FORKED || account.alarm == NOT_REPAIRED) account.alarm = 0
+                if (account.alarm == NOT_REPAIRED) account.alarm = 0
                 adopt(claim)
             }
         }
@@ -331,26 +333,47 @@ internal class Upkeep(
 
     /**
      * The server was set back to an old backup. The main device tells it everything again in one request, as it was
-     * signed then. Any other device waits until that has happened.
+     * signed then. Any other device waits until that has happened. [missing] is null if the server has another list of
+     * the same version, which only a new one settles.
      */
-    private suspend fun repair(mine: ClaimedIdentity, theirs: ClaimedIdentity, missing: List<ResetStep>): Boolean {
-        if (account.listInfo().devices.none { it.primary && it.id == account.deviceId }) return false
-        val version = account.listInfo().version
-        if (account.repairRefused == version) {
-            account.alarm = NOT_REPAIRED
-            return false
+    private suspend fun repair(mine: ClaimedIdentity, theirs: ClaimedIdentity, missing: List<ResetStep>?): Boolean {
+        val info = account.listInfo()
+        if (info.devices.none { it.primary && it.id == account.deviceId }) return false
+        if (account.repairRefused != info.version) {
+            if (missing != null && accepted { tellAgain(mine, theirs, missing) }) return true
+            account.repairRefused = info.version
+            if (server.clockRight && accepted { sendNewList(mine, theirs) }) return true
         }
-        try {
-            tellAgain(mine, theirs, missing)
-        } catch (x: ApiException) {
-            if (x.code !in REFUSALS) throw x
-            // Nothing else would be sent the next time. The code can still bring the account back.
-            account.repairRefused = version
-            account.alarm = NOT_REPAIRED
-            return false
-        }
-        return true
+        // The same would be refused the next time. The code can still bring the account back.
+        account.alarm = NOT_REPAIRED
+        return false
     }
+
+    private suspend fun accepted(f: suspend () -> Unit): Boolean = try {
+        f()
+        true
+    } catch (x: ApiException) {
+        if (x.code !in REFUSALS) throw x
+        false
+    }
+
+    /**
+     * The server has a list that our devices never saw. An old phone may also have linked another device under an id that
+     * one of ours has: then ours has to go, and be linked again (§3.5).
+     */
+    private suspend fun sendNewList(mine: ClaimedIdentity, theirs: ClaimedIdentity) {
+        val there = records(theirs)
+        val changed = records(mine).filter { (id, record) -> id != account.deviceId && there[id]?.contentEquals(record) == false }.keys.toList()
+        val list = crypto.nextList(account.recovery!!, account.aik!!, account.signed, server.signingTime(), emptyList(), changed, account.deviceId, Change.ORDINARY)
+        db.transaction {
+            account.nextRestores = 1
+            account.nextList = list.list
+            account.nextListSignature = list.signature
+        }
+        sendPending()
+    }
+
+    private fun records(c: ClaimedIdentity): Map<Int, ByteArray> = crypto.listInfo(c.list.list).devices.map { it.id }.distinct().zip(c.records).toMap()
 
     /** [state] is what the server should have, and [missing] the resets between its key and ours. */
     private suspend fun tellAgain(state: ClaimedIdentity, theirs: ClaimedIdentity, missing: List<ResetStep>) {
@@ -359,8 +382,9 @@ internal class Upkeep(
         // In the order of the list, as [Account.state] gives them.
         val records = devices.zip(state.records).filter { (id, _) -> missing.isNotEmpty() || there.none { it.id == id } }.map { it.second }
         if (missing.isEmpty() && there.any { it.primary && it.id == account.deviceId }) {
-            server.putDeviceList(signer, DeviceListJson(state.list.list, state.list.signature, records))
-        } else {
+            if (accepted { server.putDeviceList(signer, DeviceListJson(state.list.list, state.list.signature, records)) }) return
+        }
+        run {
             val whole = missing.isNotEmpty()
             server.restore(
                 signer,
@@ -387,13 +411,7 @@ internal class Upkeep(
         }
         if (standing == Standing.SAME) return true
         if (standing != Standing.SERVER_OLDER) return false
-        return try {
-            tellAgain(state, theirs, missing)
-            true
-        } catch (x: ApiException) {
-            if (x.code !in REFUSALS) throw x
-            false
-        }
+        return accepted { tellAgain(state, theirs, missing) }
     }
 
     /** A new contact token, known to the server with the next [run]. Contacts get it little by little. */
@@ -416,11 +434,13 @@ internal class Upkeep(
     }
 
     companion object {
+        /** `list_refresh_days`. Tests have no time for that. */
+        internal var listRefresh = Rules.LIST_REFRESH
+
         /** [Account.alarm]: what only the user can settle. */
         const val KEY_CHANGED = 1L
         const val REMOVED = 2L
-        const val FORKED = 3L
-        const val NOT_REPAIRED = 4L
+        const val NOT_REPAIRED = 3L
 
         /** Answers after which the same request would never succeed. */
         private val REFUSALS = setOf("list_conflict", "signature_invalid", "device_unknown", "device_revoked", "forbidden", "invalid_payload", "conflict")

@@ -169,6 +169,7 @@ private fun Notices(ui: AppUi) {
         Trouble.NEEDS_CODE -> Strip(Q.s.troubleNeedsCode, Icons.Warning)
         Trouble.CLOCK -> Strip(Q.s.troubleClock, Icons.Warning)
         Trouble.GAP -> Strip(Q.s.troubleGap, Icons.Warning)
+        Trouble.NOT_ACCEPTED -> Strip(Q.s.troubleNotAccepted, Icons.Warning)
         null -> Unit
     }
     if (!security.codeSaved) ActionStrip(Q.s.codeNotSaved, Icons.Key, { ui.viewRecoveryCode() })

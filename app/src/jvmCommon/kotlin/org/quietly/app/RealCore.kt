@@ -45,6 +45,7 @@ import org.quietly.app.core.Stage
 import org.quietly.app.core.Trouble
 import org.quietly.app.ui.colourOf
 import org.quietly.client.api.ApiException
+import org.quietly.client.api.ClockWrong
 import org.quietly.client.api.Server
 import org.quietly.client.api.ServerUrl
 import org.quietly.client.api.Usernames
@@ -198,12 +199,12 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
             }
         }
         s.scope.launch {
-            combine(s.engine.trouble, s.engine.gap, s.engine.clockWrong) { t, gap, clock ->
+            combine(s.engine.trouble, s.engine.gap, s.engine.clockWrong, s.engine.notAccepted) { t, gap, clock, refused ->
                 when (t) {
                     AccountTrouble.KEY_CHANGED -> Trouble.KEY_CHANGED
                     AccountTrouble.REMOVED -> Trouble.REMOVED
                     AccountTrouble.NEEDS_CODE -> Trouble.NEEDS_CODE
-                    null -> if (gap != null) Trouble.GAP else if (clock) Trouble.CLOCK else null
+                    null -> if (gap != null) Trouble.GAP else if (clock) Trouble.CLOCK else if (refused) Trouble.NOT_ACCEPTED else null
                 }
             }.collect { trouble.value = it }
         }
@@ -321,6 +322,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
             LinkRefused.Why.EXPIRED -> Problem.EXPIRED
             LinkRefused.Why.DISTURBED -> Problem.CODE_USED
         }
+        e is ClockWrong -> Problem.CLOCK
         e is RecoveryRefused -> if (e.status == RecoveryStatus.REPLACED) Problem.CODE_REPLACED else Problem.CODE_OTHER_USER
         e is ApiException -> when (e.code) {
             "rate_limited", "queue_full", "storage_full", "pow_stale" -> Problem.LIMIT

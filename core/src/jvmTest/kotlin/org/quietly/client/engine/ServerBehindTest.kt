@@ -3,6 +3,7 @@ package org.quietly.client.engine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
+import java.nio.file.Files
 import org.quietly.client.crypto.CodeKind
 import org.quietly.client.db.int
 import kotlin.test.AfterTest
@@ -27,6 +28,7 @@ class ServerBehindTest {
 
     @AfterTest
     fun close() {
+        Upkeep.listRefresh = Rules.LIST_REFRESH
         users.forEach { it.close() }
         if (copies.isNotEmpty()) sql("DROP TABLE " + copies.joinToString())
     }
@@ -85,14 +87,14 @@ class ServerBehindTest {
         val (a, b) = friends()
         val back = backup(a.engine.me)
         a.offline()
-        a.later = 31 * DAY
+        Upkeep.listRefresh = 0
         a.restart().online()
         a.waitFor("a new list") { version(a.engine.me) > 1 }
+        Upkeep.listRefresh = Rules.LIST_REFRESH
         a.offline()
         val newest = version(a.engine.me)
         back()
         assertEquals(1, version(a.engine.me))
-        a.later = 0
         a.restart().online()
         a.waitFor("the list is back") { version(a.engine.me) >= newest }
         b.reaches(a, "still there?")
@@ -153,17 +155,7 @@ class ServerBehindTest {
     fun aComputerTakesOverAlthoughTheServerHasForgottenIt() {
         val (phone, b) = friends()
         val back = backup(phone.engine.me)
-        val pc = TestUser(phone.name).open().also(users::add)
-        runBlocking {
-            val new = pc.entrance().link(pc.server, "ПК")
-            val scanned = async { new.waitForScan() }
-            val main = phone.engine.link(new.text)
-            scanned.await()
-            val done = async { new.finish(pc.db) }
-            main.confirm()
-            done.await()
-        }
-        pc.load().online()
+        val pc = phone.linked()
         pc.waitFor("the connection") { pc.engine.connection.value == Connection.ONLINE }
         val code = phone.engine.recoveryCode!!
         phone.offline()
@@ -178,6 +170,49 @@ class ServerBehindTest {
         b.reaches(pc, "I see")
         assertEquals(code, pc.engine.recoveryCode)
         assertNull(pc.engine.trouble.value)
+    }
+
+    /** An old copy of the phone has linked another computer since, under the id that ours had. */
+    @Test
+    fun aStrangersDeviceWithTheIdOfOursGoesAndOursIsLinkedAgain() {
+        val (phone, b) = friends()
+        val back = backup(phone.engine.me)
+        phone.offline()
+        phone.db.close()
+        val copy = Files.createTempDirectory("quietly-old")
+        Files.copy(phone.folder.resolve("q.db"), copy.resolve("q.db"))
+        phone.open().load().online()
+        phone.linked().offline()
+        val ours = phone.engine.myDevices().map { it.id }
+        phone.offline()
+        back()
+        val old = TestUser(phone.name, copy).open().load().online().also(users::add)
+        old.linked().offline()
+        assertEquals(ours, old.engine.myDevices().map { it.id })
+        old.offline()
+        phone.restart().online()
+        phone.waitFor("a list without it") { sql("SELECT string_agg(device_id::text, ',') FROM account_devices WHERE user_id = '${phone.engine.me}'") == "1" }
+        assertEquals(listOf(1), phone.engine.myDevices().map { it.id })
+        b.reaches(phone, "which one are you?")
+        phone.reaches(b, "the real one")
+        assertNull(phone.engine.trouble.value)
+    }
+
+    private fun TestUser.linked(): TestUser {
+        val phone = this
+        val pc = TestUser(name).open().also(users::add)
+        runBlocking {
+            val new = pc.entrance().link(pc.server, "ПК")
+            val scanned = async { new.waitForScan() }
+            val main = phone.engine.link(new.text)
+            scanned.await()
+            val done = async { new.finish(pc.db) }
+            main.confirm()
+            done.await()
+        }
+        pc.load().online()
+        pc.waitFor("the connection") { pc.engine.connection.value == Connection.ONLINE }
+        return pc
     }
 
     /** What was registered with the server for one device is registered again. */

@@ -137,6 +137,7 @@ private fun Screen(ui: AppUi, page: Page) = when (page.route) {
     Route.Have -> HaveScreen(ui)
     is Route.Restore -> RestoreScreen(ui, page)
     is Route.Lost -> LostScreen(ui, page)
+    is Route.NewerCode -> NewerCodeScreen(ui, (page.route as Route.NewerCode).from)
     is Route.Keep -> KeepScreen(ui, page)
     Route.WaitForLink -> WaitForLinkScreen(ui, page)
     is Route.Making -> MakingScreen(page)

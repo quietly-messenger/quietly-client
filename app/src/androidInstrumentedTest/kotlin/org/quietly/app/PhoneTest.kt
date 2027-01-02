@@ -217,18 +217,24 @@ class PhoneTest {
 
         // Photos in both directions.
         theirs.sendPrepared(listOf(f.core.prepare(photo("IMG_1.jpg", Color.rgb(64, 96, 160), Color.rgb(240, 180, 120)))!!), "", null)
-        val chat = core.chats.value!!.single()
-        val mine = core.conversation(chat.id)
+        see(label("${s.openPhoto} 1"))
+        tap(label(s.back))
+        see(text(f.name))
+
+        // The system's picker is not the app's, so this photo is handed over where the picker would do it.
+        val mine = core.conversation(core.chats.value!!.single().id)
         mine.find("the photo") { m -> m.photos.singleOrNull()?.state == PhotoState.READY }
         mine.sendPrepared(listOf(core.prepare(photo("IMG_2.jpg", Color.rgb(30, 60, 70), Color.rgb(160, 200, 170)))!!), "А це моє", null)
         theirs.find("my photo") { m -> m.photos.singleOrNull()?.state == PhotoState.READY && m.text == "А це моє" }
         mine.find("the delivery") { it.text == "А це моє" && it.status == MessageStatus.DELIVERED }
+        shot("06-list")
+        tap(text(f.name))
         see(By.textContains("А це моє"))
+        theirs.send("Гарно!", null)
+        see(By.textContains("Гарно!"))
         SystemClock.sleep(1500) // the list glides to it
-        shot("06-chat")
+        shot("07-chat")
         tap(label(s.back))
-        see(text(f.name))
-        shot("07-list")
 
         // While it is locked, nobody reads anything, and a notification comes without a name or a text.
         tap(label(s.lockNow))

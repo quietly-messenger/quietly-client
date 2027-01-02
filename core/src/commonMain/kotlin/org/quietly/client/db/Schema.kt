@@ -149,6 +149,9 @@ internal object Schema {
             "CREATE INDEX sessions_by_device ON sessions (user_id, device_id)",
             "CREATE TABLE manifests (id INTEGER PRIMARY KEY, spk_id INTEGER NOT NULL, spk BLOB NOT NULL, created_at INTEGER NOT NULL, upload BLOB, replaced_at INTEGER)",
             "CREATE TABLE one_time (id INTEGER PRIMARY KEY, manifest INTEGER NOT NULL REFERENCES manifests ON DELETE CASCADE, key BLOB NOT NULL, used_at INTEGER)",
+            // For a server that was set back to a backup: what it needs to hear again (§14.2).
+            "CREATE TABLE own_records (device_id INTEGER PRIMARY KEY, record BLOB NOT NULL)",
+            "CREATE TABLE resets (id INTEGER PRIMARY KEY, old_aik BLOB NOT NULL, body BLOB NOT NULL, self BLOB NOT NULL, device_id INTEGER NOT NULL)",
             "CREATE TABLE replays (replay BLOB PRIMARY KEY, manifest INTEGER NOT NULL REFERENCES manifests ON DELETE CASCADE) WITHOUT ROWID",
             "CREATE TABLE seen (id TEXT PRIMARY KEY, sha BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
             "CREATE INDEX seen_by_sha ON seen (sha)",

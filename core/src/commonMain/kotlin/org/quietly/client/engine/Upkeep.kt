@@ -1,11 +1,15 @@
 package org.quietly.client.engine
 
 import kotlinx.serialization.json.Json
+import org.quietly.client.api.AccountState
 import org.quietly.client.api.ApiException
 import org.quietly.client.api.ContactTokenJson
 import org.quietly.client.api.DeviceListJson
+import org.quietly.client.api.IdentityJson
 import org.quietly.client.api.OneTimePrekeyJson
 import org.quietly.client.api.PrekeysJson
+import org.quietly.client.api.ResetAccountJson
+import org.quietly.client.api.RestoreJson
 import org.quietly.client.api.Server
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.CryptoException
@@ -51,9 +55,29 @@ internal class Upkeep(
                 }
                 db.execute("DELETE FROM outbox")
             }
-            // The server lost a token change that it had confirmed, or never got it.
-            if (state.contactTokenVersion < account.contactVersion && account.contactPending == 0L) account.contactPending = 1
+            checkTokens(state)
         }
+        val mineManifest = db.query("SELECT max(id) FROM manifests WHERE upload IS NULL") { it.longOrNull(0) }.single() ?: 0
+        if (state.manifestId != null && state.manifestId < mineManifest && now() - account.healedAt > DAY) {
+            // The server was set back, and the prekeys that it gives out were used already.
+            db.transaction {
+                account.healedAt = now()
+                addPrekeys(now())
+            }
+        }
+    }
+
+    /** What this device set last counts, also after the server lost it or kept something else (§14.2). */
+    private fun checkTokens(state: AccountState) {
+        if (account.contactPending != 0L) return
+        val version = state.contactTokenVersion
+        val same = state.contactTokenHash?.contentEquals(crypto.sha256(account.contactToken!!)) ?: (version >= account.contactVersion)
+        if (version < account.contactVersion) account.contactPending = 1
+        else if (!same) {
+            account.contactVersion = version + 1
+            account.contactPending = 1
+            helloToAll()
+        } else if (version > account.contactVersion) account.contactVersion = version
     }
 
     suspend fun run() {
@@ -164,27 +188,65 @@ internal class Upkeep(
         sendPending()
     }
 
-    /** Compares what the server says about this account with what this device knows. */
+    /**
+     * Compares what the server says about this account with what this device knows, and sets the alarm if somebody else
+     * has changed it. True if the server was behind and has been told again what it had forgotten.
+     */
     suspend fun checkOwnIdentity(): Boolean {
         val answer = server.identity(account.userId!!)
         val checked = try {
             crypto.verifyIdentity(claimed(answer), server.host, account.username, Pin(account.aik!!, account.list!!))
         } catch (x: CryptoException) {
-            // An older list or another one: the server does not say the truth or is behind. Nothing here changes.
-            return false
+            val earlierKey = x.code == CryptoException.FALSE_IDENTITY && resets().any { it.oldKey.contentEquals(answer.aik) }
+            // Otherwise the answer is simply false. Nothing here changes because of it.
+            return (x.code == CryptoException.LIST_OLDER || earlierKey) && repair(answer)
         }
-        return db.transaction {
+        db.transaction {
             if (checked.keyChanged) {
                 account.alarm = 1
-                return@transaction false
+                return@transaction
             }
             if (checked.listChanged && account.nextList == null) {
                 account.list = answer.list
                 account.listSignature = answer.listSignature
             }
             if (checked.list.devices.none { it.id == account.deviceId }) account.alarm = 2
-            true
         }
+        return false
+    }
+
+    private class Reset(val oldKey: ByteArray, val body: ResetAccountJson, val self: ByteArray, val device: Int)
+
+    private fun resets() = db.query("SELECT old_aik, body, self, device_id FROM resets ORDER BY id") {
+        Reset(it.blob(0), Json.decodeFromString(ResetAccountJson.serializer(), it.blob(1).decodeToString()), it.blob(2), it.int(3))
+    }
+
+    /**
+     * The server was set back to an old backup (§14.2). The main device tells it again what was signed since then, in
+     * the same order and with the same bytes. Any other device waits until that has happened.
+     */
+    private suspend fun repair(answer: IdentityJson): Boolean {
+        if (account.recovery == null) return false
+        var theirs = answer.list
+        for (r in resets().dropWhile { !it.oldKey.contentEquals(answer.aik) }) {
+            server.reset(account.signer(server.host, r.self, r.device), r.body)
+            theirs = r.body.list
+        }
+        val mine = account.list!!
+        if (!theirs.contentEquals(mine)) {
+            val there = crypto.listInfo(theirs).devices
+            val missing = account.listInfo().devices.map { it.id }.filter { id -> there.none { it.id == id } }
+                .associateWith { id -> db.query("SELECT record FROM own_records WHERE device_id = ?", id) { it.blob(0) }.firstOrNull() ?: return false }
+            if (there.any { it.primary && it.id == account.deviceId }) {
+                server.putDeviceList(signer, DeviceListJson(mine, account.listSignature!!, missing.values.toList()))
+            } else {
+                val me = missing[account.deviceId]
+                // A device that is new to the server brings its prekeys along. The ones from before may be used up.
+                val keys = if (me == null) null else db.transaction { addPrekeys(now()) }
+                server.restore(signer, RestoreJson(mine, account.listSignature!!, me, keys?.manifest, keys?.manifestSignature, keys?.oneTime, (missing - account.deviceId).values.toList().takeIf { it.isNotEmpty() }))
+            }
+        }
+        return true
     }
 
     /** A new contact token, known to the server with the next [run]. Contacts get it little by little. */
@@ -192,6 +254,11 @@ internal class Upkeep(
         account.contactToken = crypto.random(32)
         account.contactVersion += 1
         account.contactPending = if (stopOld) 2 else 1
+        helloToAll()
+    }
+
+    /** One after the other: all at once would show the server who the contacts are. */
+    private fun helloToAll() {
         val me = account.userId!!
         for ((user, id) in db.query("SELECT user_id, device_id FROM devices WHERE peer IS NOT NULL AND user_id <> ?", me) { it.text(0) to it.int(1) }) {
             val at = now() + random.nextLong(Rules.TOKEN_SPREAD)

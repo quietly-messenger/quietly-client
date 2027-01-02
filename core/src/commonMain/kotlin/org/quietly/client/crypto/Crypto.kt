@@ -139,12 +139,14 @@ class Crypto(private val library: CryptoLibrary) {
     fun firstList(recovery: ByteArray, record: ByteArray, username: String, host: String, nowMs: Long): SignedList =
         call("list_first", 8192, { bytes(recovery).bytes(record).text(username).text(host).u64(nowMs) }) { SignedList(bytes(), bytes()) }
 
-    fun nextList(recovery: ByteArray, currentAik: ByteArray, current: SignedList, nowMs: Long, add: List<ByteArray>, remove: List<Int>, primary: Int): SignedList =
+    /** [skip] on a device that did not hold the account key before: it cannot know whether it has the newest list (§3.5). */
+    fun nextList(recovery: ByteArray, currentAik: ByteArray, current: SignedList, nowMs: Long, add: List<ByteArray>, remove: List<Int>, primary: Int, skip: Boolean = false): SignedList =
         call("list_next", 8192, {
             bytes(recovery).bytes(currentAik).bytes(current.list).bytes(current.signature).u64(nowMs)
             list(add) { bytes(it) }
             list(remove) { u16(it) }
             u16(primary)
+            flag(skip)
         }) { SignedList(bytes(), bytes()) }
 
     fun listInfo(list: ByteArray): ListInfo = call("list_info", write = { bytes(list) }) { listInfo() }

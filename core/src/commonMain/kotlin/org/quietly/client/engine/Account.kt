@@ -80,9 +80,13 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** What [RESET] has to send: the old code vouches for the new key. */
     var resetStatement by Blob("reset_statement")
     var resetSignature by Blob("reset_sig")
+    var resetOldKey by Blob("reset_old")
     var record by Blob("record")
     var arrived by Text("arrived")
     var linkedNotice by Number("linked_notice")
+
+    /** When prekeys were uploaded again because the server had older ones. */
+    var healedAt by Number("healed_at")
 
     val exists: Boolean get() = userId != null && self != null
 
@@ -93,8 +97,14 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     val signed: SignedList get() = SignedList(list!!, listSignature!!)
     fun listInfo(): ListInfo = crypto.listInfo(list!!)
 
-    fun signer(host: String): Signer {
-        val self = self!!
-        return Signer(userId!!, deviceId) { method, path, at, body -> crypto.signRequest(self, host, method, path, at, body) }
+    /** The records of this account's devices, for a server that has lost them. */
+    fun keepRecord(device: Int, record: ByteArray) {
+        db.execute("INSERT OR REPLACE INTO own_records (device_id, record) VALUES (?, ?)", device, record)
+    }
+
+    fun signer(host: String): Signer = signer(host, self!!, deviceId)
+
+    fun signer(host: String, self: ByteArray, device: Int): Signer {
+        return Signer(userId!!, device) { method, path, at, body -> crypto.signRequest(self, host, method, path, at, body) }
     }
 }

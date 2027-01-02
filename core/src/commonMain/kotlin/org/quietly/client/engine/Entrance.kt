@@ -76,6 +76,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val list = crypto.firstList(recovery, device.record, username, server.host, at)
         val keys = db.transaction {
             account.fill(server, userId, username, 1, recovery, aik, device.self)
+            account.keepRecord(1, device.record)
             account.list = list.list
             account.listSignature = list.signature
             account.introToken = crypto.random(32)
@@ -142,12 +143,13 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val account = Account(db, crypto)
         val at = server.time()
         val userId = Encoding.uuidToBytes(r.answer.userId)
-        val id = r.verified.list.nextDeviceId
+        val id = r.verified.list.nextDeviceId + SKIPPED
         val device = fresh(userId, r.answer.aik, id, at)
         val gone = r.verified.list.devices.map { it.id }.filter { it !in keep }.distinct()
-        val list = crypto.nextList(r.code, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), gone, id)
+        val list = crypto.nextList(r.code, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), gone, id, skip = true)
         val keys = db.transaction {
             account.fill(server, userId, r.username, id, r.code, r.answer.aik, device.self)
+            account.keepRecord(id, device.record)
             account.list = list.list
             account.listSignature = list.signature
             account.introToken = r.answer.introToken
@@ -179,14 +181,17 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val account = Account(db, crypto)
         val at = server.time()
         val userId = Encoding.uuidToBytes(r.answer.userId)
-        val id = r.verified.list.nextDeviceId
+        val id = r.verified.list.nextDeviceId + SKIPPED
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, _) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, id, at)
-        val list = crypto.nextList(recovery, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id)
+        val old = crypto.accountKey(r.code).first
+        val list = crypto.nextList(recovery, old, claimed(r.answer).list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id, skip = true)
         val step = crypto.signReset(r.code, userId, aik, list.list)
         db.transaction {
             account.fill(server, userId, r.username, id, recovery, aik, device.self)
+            account.keepRecord(id, device.record)
+            account.resetOldKey = old
             account.list = list.list
             account.listSignature = list.signature
             account.introToken = crypto.random(32)
@@ -205,24 +210,31 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val account = Account(db, crypto)
         if (account.unanswered != Account.RESET) return
         server.info()
-        if (!registered(server, account)) {
+        val body = db.transaction {
             val keys = db.query("SELECT upload FROM manifests ORDER BY id DESC LIMIT 1") { Json.decodeFromString(PrekeysJson.serializer(), it.blob(0).decodeToString()) }.single()
-            server.reset(
-                account.signer(server.host),
-                ResetAccountJson(
-                    ResetJson(account.resetStatement!!, account.resetSignature!!), account.list!!, account.listSignature!!, account.record!!,
-                    keys.manifest, keys.manifestSignature, keys.oneTime, account.introToken!!, TokenHash(crypto.sha256(account.contactToken!!)),
-                ),
+            ResetAccountJson(
+                ResetJson(account.resetStatement!!, account.resetSignature!!), account.list!!, account.listSignature!!, account.record!!,
+                keys.manifest, keys.manifestSignature, keys.oneTime, account.introToken!!, TokenHash(crypto.sha256(account.contactToken!!)),
             )
         }
+        if (!registered(server, account)) server.reset(account.signer(server.host), body)
         val state = server.accountState(account.signer(server.host), null)
         db.transaction {
             account.introVersion = state.introTokenVersion
             account.contactVersion = state.contactTokenVersion
+            db.execute(
+                "INSERT INTO resets (old_aik, body, self, device_id) VALUES (?, ?, ?, ?)",
+                account.resetOldKey, Json.encodeToString(ResetAccountJson.serializer(), body).encodeToByteArray(), account.self, account.deviceId,
+            )
             account.resetStatement = null
             account.resetSignature = null
             finish(db, account)
         }
+    }
+
+    private companion object {
+        /** A device that did not hold the account key may not know the newest list, so its id leaves a gap (§3.5). */
+        const val SKIPPED = 99
     }
 
     /** Identical bytes may be sent twice, so an answer that got lost is asked for once more. */

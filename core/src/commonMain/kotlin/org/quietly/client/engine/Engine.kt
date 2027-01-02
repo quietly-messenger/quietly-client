@@ -125,6 +125,7 @@ class Engine(
             if (_trouble.value != null) {
                 _connection.value = Connection.OFFLINE
                 again.receive()
+                _trouble.value = trouble()
                 continue
             }
             if (failures == 0) _connection.value = Connection.CONNECTING
@@ -133,10 +134,11 @@ class Engine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
-                if (e.code == "device_revoked" || e.code == "device_unknown") removed()
+                if (e.code == "device_revoked" || e.code == "device_unknown") refused()
             } catch (e: Exception) {
                 if (!offline(e)) throw e
             }
+            if (_trouble.value != null) continue
             _connection.value = Connection.OFFLINE
             val wait = minOf(1000L shl minOf(failures, 6), 60_000L)
             failures++
@@ -230,13 +232,26 @@ class Engine(
     }
 
     private suspend fun checkMyself() {
-        upkeep.checkOwnIdentity()
+        val repaired = upkeep.checkOwnIdentity()
         _trouble.value = trouble()
+        if (repaired) throw ApiException(0, "closed", "the server was behind")
         if (_trouble.value != null) throw ApiException(0, "closed", "the account needs the user")
     }
 
-    private fun removed() {
-        account.alarm = 2
+    /** The server does not know this device. Either it was removed, or the server was set back to an old backup. */
+    private suspend fun refused() {
+        try {
+            upkeep.checkOwnIdentity()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is ApiException && e.code == "user_not_found") {
+                // Not stored: a server that has lost its data may get it back, and nothing here is deleted for it.
+                _trouble.value = Trouble.REMOVED
+                return
+            }
+            if (!offline(e) && e !is ApiException) throw e
+        }
         _trouble.value = trouble()
     }
 

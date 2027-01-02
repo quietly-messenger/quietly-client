@@ -127,6 +127,9 @@ class AccountState(
     @SerialName("device_list_version") val listVersion: Long,
     @SerialName("start_counter") val startCounter: Long,
     @SerialName("push_active") val pushActive: Boolean = false,
+    @SerialName("intro_token_hash") val introTokenHash: Bytes? = null,
+    @SerialName("contact_token_hash") val contactTokenHash: Bytes? = null,
+    @SerialName("manifest_id") val manifestId: Long? = null,
 )
 
 @Serializable
@@ -137,6 +140,8 @@ class RestoreJson(
     val manifest: Bytes? = null,
     @SerialName("manifest_sig") val manifestSignature: Bytes? = null,
     @SerialName("one_time_prekeys") val oneTime: List<OneTimePrekeyJson>? = null,
+    /** Of further devices that the server does not know. Only after it was set back. */
+    val records: List<Bytes>? = null,
     val v: String = Quietly.PROTOCOL_VERSION,
 )
 

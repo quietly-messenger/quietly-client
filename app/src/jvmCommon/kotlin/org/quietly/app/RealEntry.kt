@@ -29,7 +29,9 @@ class RealEntry internal constructor(private val core: RealCore) : Entry {
 
     private fun parse(address: String): ServerUrl {
         val text = address.trim().trimEnd('/')
-        val url = if ("://" in text) text else "https://$text"
+        // An invite names only the host. In a release build no host may use plain HTTP.
+        val plain = core.device.addressRule.allowsPlainHttp(text.removePrefix("[").substringBefore(']').let { if (text.startsWith('[')) it else it.substringBefore(':') })
+        val url = if ("://" in text) text else if (plain) "http://$text" else "https://$text"
         return try {
             ServerUrl.parse(url, core.device.addressRule)
         } catch (e: IllegalArgumentException) {

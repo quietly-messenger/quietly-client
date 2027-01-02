@@ -432,4 +432,23 @@ class RealCoreTest {
         assertEquals(Answer.Ok(Unit), p.core.entry.register(server, Person.name("other"), null))
         p.protect()
     }
+
+    /** Needs a server that wants invites, and one of them: QUIETLY_TEST_INVITE=quietly-invite:localhost:8081#… */
+    @Test
+    fun anInviteWorksOnce() = runBlocking<Unit> {
+        val link = System.getenv("QUIETLY_TEST_INVITE")
+        assumeTrue("QUIETLY_TEST_INVITE is not set", link != null)
+        val invite = Codes.invite(link!!)!!
+        val a = Person(Person.name("olena")).also(people::add)
+        a.waitFor("the start") { a.core.stage.value == Stage.Welcome }
+        assertEquals(Answer.Ok(Registration.INVITE), a.core.entry.askServer(invite.server))
+        assertTrue(a.core.entry.inviteOk(invite.code))
+        assertFalse(a.core.entry.inviteOk(invite.code.reversed()))
+        assertEquals(Answer.No(Problem.INVITE), a.core.entry.register(invite.server, a.name, null))
+        assertEquals(Answer.Ok(Unit), a.core.entry.register(invite.server, a.name, invite.code))
+        a.protect()
+        val b = Person(Person.name("denys")).also(people::add)
+        b.waitFor("the start") { b.core.stage.value == Stage.Welcome }
+        assertEquals(Answer.No(Problem.INVITE), b.core.entry.register(invite.server, b.name, invite.code))
+    }
 }

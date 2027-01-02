@@ -46,7 +46,10 @@ interface AppCore {
     suspend fun rename(chatId: String, name: String)
     suspend fun clear(chatId: String)
     suspend fun safetyNumber(chatId: String): SafetyNumber?
-    suspend fun setVerified(chatId: String, verified: Boolean)
+
+    /** Both friends saw [number]. False if the keys have changed since it was shown. */
+    suspend fun verify(chatId: String, number: SafetyNumber): Boolean
+    suspend fun clearVerification(chatId: String)
     suspend fun acceptNewKeys(chatId: String)
     suspend fun sharedPhotos(chatId: String, limit: Int): List<Pair<MessageItem, PhotoItem>>
 
@@ -134,7 +137,8 @@ sealed interface Answer<out T> {
 
 enum class Problem { NETWORK, LIMIT, NOT_FOUND, TAKEN, INVITE, CLOSED, YOURSELF, VERSION, NOT_SECURE, CODE_REPLACED, CODE_OTHER_USER, BAD_CODE, EXPIRED, CODE_USED, OTHER_SERVER, TOO_MANY_DEVICES, NO_PUSH_APP, CLOCK, OTHER }
 
-enum class ScanResult { VERIFIED, DIFFERENT, NOT_OURS, FAILED }
+/** [OLD_CODE]: a contact code whose keys are not the ones that the account has now, or somebody else's. */
+enum class ScanResult { VERIFIED, DIFFERENT, OLD_CODE, NOT_OURS, FAILED }
 
 interface Conversation {
     val messages: StateFlow<Messages>

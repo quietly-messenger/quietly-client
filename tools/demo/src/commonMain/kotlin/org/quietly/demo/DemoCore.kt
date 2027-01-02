@@ -380,7 +380,9 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         return SafetyNumber(digits.split(' '), demoQr)
     }
 
-    override suspend fun setVerified(chatId: String, verified: Boolean) = update(chatId) {
+    override suspend fun verify(chatId: String, number: SafetyNumber): Boolean = true.also { setVerified(chatId, true) }
+    override suspend fun clearVerification(chatId: String) = setVerified(chatId, false)
+    private fun setVerified(chatId: String, verified: Boolean) = update(chatId) {
         this.verified = verified
         if (verified) {
             stopped = false

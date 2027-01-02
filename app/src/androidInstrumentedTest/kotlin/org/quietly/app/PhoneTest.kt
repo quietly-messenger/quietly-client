@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -106,7 +107,12 @@ class PhoneTest {
     private fun <T : Any> waitFor(what: String, seconds: Int = 90, f: () -> T?): T = runBlocking {
         val end = SystemClock.elapsedRealtime() + seconds * 1000
         while (SystemClock.elapsedRealtime() < end) {
-            f()?.takeIf { it != false }?.let { return@runBlocking it }
+            val found = try {
+                f()
+            } catch (_: StaleObjectException) {
+                null // drawn again in the meantime
+            }
+            found?.takeIf { it != false }?.let { return@runBlocking it }
             delay(50)
         }
         throw AssertionError("waited in vain for $what; on the screen: " + phone.findObjects(By.pkg(context.packageName)).mapNotNull { it.text ?: it.contentDescription }.filter { it.isNotBlank() })
@@ -117,13 +123,21 @@ class PhoneTest {
     /** Android's own questions after the first chat: notifications, and the battery. */
     private fun answerAndroid(): UiObject2? {
         val allow = phone.findObject(By.res(Pattern.compile(".*:id/permission_allow_button")))
-        if (allow != null) allow.click() else if (phone.currentPackageName == "com.android.settings") phone.pressBack()
+        when {
+            allow != null -> allow.click()
+            phone.currentPackageName == "com.android.settings" -> phone.pressBack()
+            phone.hasObject(text(s.batteryTitle)) -> phone.findObject(text(s.later))?.click()
+        }
         return null
     }
     private fun text(t: String) = By.text(t)
     private fun label(t: String) = By.desc(t)
     private fun tap(what: BySelector) {
-        see(what).click()
+        // What was found can be drawn again before it is pressed; then it is looked for once more.
+        waitFor("a tap on $what") {
+            see(what).click()
+            true
+        }
         phone.waitForIdle()
     }
 

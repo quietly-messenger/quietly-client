@@ -338,6 +338,8 @@ class Strings(val english: Boolean) {
     )
     val copyUsername = t("Копіювати нік", "Copy username")
     val usernameCopied = t("Нік скопійовано", "Username copied")
+    val codeNotCurrent = t("Код не підходить", "The code does not fit")
+    val codeNotCurrentText = t("Цей код старий або належить комусь іншому. Попроси показати код, який Quietly показує зараз.", "This code is old or belongs to somebody else. Ask for the code that Quietly shows now.")
     val notQuietlyCode = t("Це не код Quietly", "This is not a Quietly code")
 
     // ---- settings ----

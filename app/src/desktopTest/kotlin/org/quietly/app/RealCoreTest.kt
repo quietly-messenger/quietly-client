@@ -277,6 +277,7 @@ class RealCoreTest {
             assertEquals(listOf(7), a.core.checkRecoveryGroups(code.substring(8, 12), "0000"))
             assertEquals(emptyList(), a.core.checkRecoveryGroups(code.substring(8, 12), code.substring(24, 28)))
             assertTrue(a.core.security.value.codeSaved)
+            val contactCode = a.core.session!!.engine.let { Codes.contact(Codes.Contact(it.host, it.username, it.fingerprint())) }
             a.core.lock.lockNow()
 
             val c = Person(a.name).also(people::add)
@@ -288,6 +289,10 @@ class RealCoreTest {
             c.protect()
             assertEquals(newKeys, c.core.recoveryCode() != code)
             val found = assertIs<Answer.Ok<org.quietly.app.core.FoundUser>>(c.core.findUser(b.name)).value
+            c.waitFor("the connection") { c.core.session!!.engine.connection.value == org.quietly.client.engine.Connection.ONLINE }
+            // Before the friend's app has heard of the new keys: an old contact code fits what it knows, and still counts no more.
+            assertEquals(if (newKeys) ScanResult.OLD_CODE else ScanResult.VERIFIED, b.core.scanned(contactCode, ids.second))
+            if (!newKeys) b.core.clearVerification(ids.second)
             val cb = assertIs<Answer.Ok<String>>(c.core.startChat(found)).value
             c.talk(cb).send("це знову я", null)
             val t = b.talk(ids.second)
@@ -312,10 +317,19 @@ class RealCoreTest {
         val c = person("carol")
         val code = Codes.contact(Codes.Contact(c.core.session!!.engine.host, c.name, c.core.session!!.engine.fingerprint()))
         val forged = Codes.contact(Codes.Contact(c.core.session!!.engine.host, c.name, ByteArray(32)))
-        assertEquals(ScanResult.DIFFERENT, a.core.scanned(forged, null))
+        assertEquals(ScanResult.OLD_CODE, a.core.scanned(forged, null))
         assertEquals(1, a.core.chats.value!!.size)
         assertEquals(ScanResult.VERIFIED, a.core.scanned(code, null))
         a.waitFor("the new chat") { a.core.chats.value!!.any { it.username == c.name && it.verifiedAtMs != null } }
+
+        // In a chat, a code of somebody else does not count either, and numbers only as long as they are the chat's.
+        val cc = a.core.chats.value!!.single { it.username == c.name }.id
+        a.core.clearVerification(ids.first)
+        assertEquals(ScanResult.OLD_CODE, a.core.scanned(code, ids.first))
+        assertEquals(ScanResult.DIFFERENT, a.core.scanned(raw, cc))
+        assertFalse(a.core.verify(ids.first, a.core.safetyNumber(cc)!!))
+        a.waitFor("no mark") { a.core.chats.value!!.single { it.id == ids.first }.verifiedAtMs == null }
+        assertTrue(a.core.verify(ids.first, x))
 
         // A stranger who is blocked leaves nothing behind.
         val cb = assertIs<Answer.Ok<String>>(c.core.startChat(assertIs<Answer.Ok<org.quietly.app.core.FoundUser>>(c.core.findUser(b.name)).value)).value

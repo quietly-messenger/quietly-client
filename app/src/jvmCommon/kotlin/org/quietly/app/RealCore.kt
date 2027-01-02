@@ -407,7 +407,8 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     override suspend fun setMuted(chatId: String, muted: Boolean) = use(Unit) { it.engine.setMuted(chatId, muted) }
     override suspend fun rename(chatId: String, name: String) = use(Unit) { it.engine.rename(chatId, name) }
     override suspend fun clear(chatId: String) = use(Unit) { it.engine.clear(chatId) }
-    override suspend fun setVerified(chatId: String, verified: Boolean) = use(Unit) { it.engine.setVerified(chatId, verified) }
+    override suspend fun verify(chatId: String, number: SafetyNumber): Boolean = use(false) { it.engine.verifyNumbers(chatId, number.groups.joinToString("")) }
+    override suspend fun clearVerification(chatId: String) = use(Unit) { it.engine.setVerified(chatId, false) }
     override suspend fun acceptNewKeys(chatId: String) = use(Unit) { it.engine.acceptKeys(chatId) }
 
     override suspend fun safetyNumber(chatId: String): SafetyNumber? = use(null) { s ->
@@ -418,39 +419,26 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
 
     override suspend fun scanned(text: String, chatId: String?): ScanResult = use(ScanResult.FAILED) { s ->
         val person = Codes.contact(text)
-        val bytes = QrCodes.bytes(text)
-        val matches: (String) -> Boolean? = { chat ->
-            if (person == null) bytes?.let { s.engine.safetyMatches(chat, it) }
-            else if (person.server != s.engine.host || person.username != s.store.contact(chat)?.username) null
-            else s.engine.hasFingerprint(chat, person.fingerprint)
-        }
-        val chat: String
-        val same: Boolean?
-        if (chatId != null) {
-            chat = chatId
-            same = matches(chat)
-        } else if (person == null) {
-            // The code on a friend's safety number page is for one chat, and this finds out which.
-            val all = s.store.contacts().filter { it.state == ContactState.ACCEPTED }.map { it.userId to matches(it.userId) }
-            chat = all.firstOrNull { it.second == true }?.first.orEmpty()
-            same = if (all.any { it.second == true }) true else if (all.any { it.second == false }) false else null
-        } else {
+        if (person != null) {
             if (person.server != s.engine.host || person.username == s.engine.username) return@use ScanResult.NOT_OURS
+            // Asked every time: the keys that this device knows can be older than a reset of the friend's account.
             val f = try {
                 s.engine.find(person.username)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 return@use ScanResult.FAILED
             }
-            // The server may give out other keys than the ones on the friend's screen. Then nothing is stored.
-            same = f.fingerprint.contentEquals(person.fingerprint)
-            chat = if (same) s.engine.start(f) else f.userId
+            val same = (chatId == null || f.userId == chatId) && s.engine.verifyFound(f, person.fingerprint)
+            return@use if (same) ScanResult.VERIFIED else ScanResult.OLD_CODE
         }
-        if (same == true) s.engine.setVerified(chat, true)
-        when (same) {
-            true -> ScanResult.VERIFIED
-            false -> ScanResult.DIFFERENT
-            null -> ScanResult.NOT_OURS
+        val bytes = QrCodes.bytes(text) ?: return@use ScanResult.NOT_OURS
+        // The code on a friend's safety number page is for one chat, and without a chat this finds out which.
+        val chats = if (chatId != null) listOf(chatId) else s.store.contacts().filter { it.state == ContactState.ACCEPTED }.map { it.userId }
+        val answers = chats.map { s.engine.verifyScan(it, bytes) }
+        when {
+            true in answers -> ScanResult.VERIFIED
+            false in answers -> ScanResult.DIFFERENT
+            else -> ScanResult.NOT_OURS
         }
     }
 

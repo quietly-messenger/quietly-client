@@ -465,9 +465,30 @@ class Engine(
         ring()
     }
 
+    /** For what somebody compared: the keys can change between the look at the screen and the answer. */
+    private fun verifyIf(chat: String, same: () -> Boolean): Boolean = db.transaction {
+        same().also { if (it) setVerified(chat, true) }
+    }
+
+    /** The numbers that were on the screen match. False if they are no longer the ones of this chat. */
+    fun verifyNumbers(chat: String, digits: String): Boolean = verifyIf(chat) { safetyNumber(chat)?.digits?.filter(Char::isDigit) == digits }
+
+    /** A friend's safety code. Null if it is no such code at all. */
+    fun verifyScan(chat: String, scanned: ByteArray): Boolean? {
+        var any = true
+        val same = verifyIf(chat) { safetyMatches(chat, scanned).also { any = it != null } == true }
+        return if (any) same else null
+    }
+
+    /** A friend's contact code counts only for the keys that the server gives out now (§3.4). Otherwise nothing is stored. */
+    fun verifyFound(f: Found, fingerprint: ByteArray): Boolean = db.transaction {
+        if (!f.fingerprint.contentEquals(fingerprint)) return@transaction false
+        val chat = start(f)
+        verifyIf(chat) { people.fingerprint(chat)?.contentEquals(fingerprint) == true }
+    }
+
     /** For the code that friends scan to add and verify this account in one step. */
     fun fingerprint(): ByteArray = myFingerprint()
-    fun hasFingerprint(chat: String, fingerprint: ByteArray): Boolean = people.fingerprint(chat)?.contentEquals(fingerprint) == true
 
     private fun myFingerprint() = crypto.fingerprint(Encoding.uuidToBytes(me), account.aik!!)
 

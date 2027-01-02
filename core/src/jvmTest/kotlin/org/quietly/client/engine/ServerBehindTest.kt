@@ -192,7 +192,7 @@ class ServerBehindTest {
         old.offline()
         phone.restart().online()
         phone.waitFor("a list without it") { sql("SELECT string_agg(device_id::text, ',') FROM account_devices WHERE user_id = '${phone.engine.me}'") == "1" }
-        assertEquals(listOf(1), phone.engine.myDevices().map { it.id })
+        phone.waitFor("the same list here") { phone.engine.myDevices().map { it.id } == listOf(1) }
         b.reaches(phone, "which one are you?")
         phone.reaches(b, "the real one")
         assertNull(phone.engine.trouble.value)

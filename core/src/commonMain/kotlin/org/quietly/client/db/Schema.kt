@@ -96,6 +96,7 @@ internal object Schema {
             "ALTER TABLE contacts ADD COLUMN gone INTEGER NOT NULL DEFAULT 0",    // the server does not know the account any more
             "ALTER TABLE contacts ADD COLUMN token BLOB",                        // their contact token
             "ALTER TABLE contacts ADD COLUMN token_ver INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE contacts ADD COLUMN token_dev INTEGER NOT NULL DEFAULT 0", // the device that it came from
             "ALTER TABLE contacts ADD COLUMN intro BLOB",                        // their intro token
             "ALTER TABLE contacts ADD COLUMN looked_up INTEGER NOT NULL DEFAULT 0",
             """
@@ -113,6 +114,7 @@ internal object Schema {
               restored       INTEGER NOT NULL DEFAULT 0,  -- the next generation jumps
               starts         INTEGER NOT NULL DEFAULT 0,  -- sessions started without an answer
               started_at     INTEGER NOT NULL DEFAULT 0,
+              first_start    INTEGER NOT NULL DEFAULT 0,  -- the first of these starts
               bad_row        INTEGER NOT NULL DEFAULT 0,  -- envelopes in a row that could not be read
               start_over     INTEGER NOT NULL DEFAULT 0,  -- 1: all sessions are broken, begin with "rs"
               start_over_at  INTEGER,                     -- the latest time for it, without a message of the user
@@ -140,7 +142,8 @@ internal object Schema {
               held_token  BLOB,                        -- from a "hello" that waits for confirmation
               acked_at    INTEGER NOT NULL DEFAULT 0,
               answer_at   INTEGER,                     -- when an empty answer is due
-              answers     INTEGER NOT NULL DEFAULT 0   -- how many went out for the same reason
+              answers     INTEGER NOT NULL DEFAULT 0,  -- how many went out for the same reason
+              heard       INTEGER NOT NULL DEFAULT 0   -- position of the newest message, in the same order as created_seq
             )
             """,
             "CREATE INDEX sessions_by_device ON sessions (user_id, device_id)",
@@ -168,8 +171,8 @@ internal object Schema {
             """,
             "CREATE INDEX contents_by_user ON contents (user_id, id)",
             "CREATE INDEX contents_by_message ON contents (message)",
-            "CREATE TABLE deliveries (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, session INTEGER NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (content, device_id, session)) WITHOUT ROWID",
-            "CREATE TABLE receipts_in (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, PRIMARY KEY (content, device_id)) WITHOUT ROWID",
+            "CREATE TABLE deliveries (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, session INTEGER NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, again INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (content, device_id, session)) WITHOUT ROWID",
+            "CREATE TABLE receipts_in (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (content, device_id)) WITHOUT ROWID",
             // Sealed once, sent until the server takes it. Never sealed again in the same session.
             """
             CREATE TABLE outbox (
@@ -197,6 +200,7 @@ internal object Schema {
               device_id INTEGER NOT NULL,
               tag       BLOB NOT NULL,                 -- of the session, which may be gone by then
               content   BLOB NOT NULL,
+              visible   INTEGER NOT NULL,              -- text and photos, which outlive their session
               server_ts INTEGER NOT NULL,
               at        INTEGER NOT NULL,
               message   INTEGER                        -- shown after a day, with a mark
@@ -209,6 +213,7 @@ internal object Schema {
               user_id   TEXT NOT NULL,                 -- who sent it
               ref_user  TEXT NOT NULL,
               ref_id    TEXT NOT NULL,
+              del       INTEGER NOT NULL,              -- deletions have room of their own
               content   BLOB NOT NULL,
               server_ts INTEGER NOT NULL,
               at        INTEGER NOT NULL
@@ -217,6 +222,9 @@ internal object Schema {
             "CREATE INDEX early_by_ref ON early (ref_user, ref_id)",
             "CREATE TABLE parked (id TEXT PRIMARY KEY, sealed BLOB NOT NULL, tier TEXT NOT NULL, server_ts INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
             "ALTER TABLE messages ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE messages ADD COLUMN claimed_at INTEGER", // the time inside the message as the sender wrote it, for the edit window
+            // Messages that were here once, so that a repeat does not bring back what was deleted.
+            "CREATE TABLE ids (sender TEXT NOT NULL, msg_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (sender, msg_id)) WITHOUT ROWID",
             "ALTER TABLE attachments ADD COLUMN moved INTEGER NOT NULL DEFAULT 0", // encrypted bytes that are up or down so far
             "ALTER TABLE attachments ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE attachments ADD COLUMN next_try INTEGER NOT NULL DEFAULT 0",

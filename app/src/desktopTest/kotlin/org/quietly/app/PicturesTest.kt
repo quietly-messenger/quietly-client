@@ -73,7 +73,16 @@ class PicturesTest {
     @Test
     fun codesForScanning() {
         val bytes = ByteArray(65) { (it * 7).toByte() }
-        assertNotNull(QrCodes.of(bytes))
+        val text = org.quietly.client.crypto.Encoding.b64url(bytes)
+        val m = QrCodes.of(text)
+        assertTrue(bytes.contentEquals(QrCodes.bytes(text)))
+        assertNull(QrCodes.bytes("https://quietly.example"))
+        // Read back from a picture of it, as a camera would.
+        val scale = 6
+        val side = (m.size + 8) * scale
+        val pixels = IntArray(side * side) { i -> (i % side / scale - 4 to i / side / scale - 4).let { (x, y) -> if (x in 0 until m.size && y in 0 until m.size && m[x, y]) 0 else 0xffffff } }
+        val picture = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(com.google.zxing.RGBLuminanceSource(side, side, pixels)))
+        assertEquals(text, com.google.zxing.qrcode.QRCodeReader().decode(picture).text)
         val c = Codes.Contact("quietly.example", "denys_p", ByteArray(32) { it.toByte() })
         val read = assertNotNull(Codes.contact(Codes.contact(c)))
         assertEquals(c.server to c.username, read.server to read.username)

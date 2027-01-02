@@ -75,7 +75,6 @@ internal class Receiver(
 
     /** Envelopes whose sender could not be looked up yet, the oldest first. */
     suspend fun retryParked() {
-        db.execute("DELETE FROM parked WHERE at < ?", now() - Rules.PARKED_FOR)
         val waiting = db.query("SELECT id, sealed, tier, server_ts FROM parked ORDER BY at") { EnvelopeJson(it.text(0), it.text(2), false, it.blob(1), it.long(3)) }
         for (e in waiting) {
             if (lookups.count { it.first > now() - HOUR } >= Rules.LOOKUPS_PER_HOUR / 2) return
@@ -197,6 +196,7 @@ internal class Receiver(
         val device = ledger.device(user, info.deviceId) ?: return
         val own = user == account.userId
         val accepted = own || people.find(user)?.state == ContactState.ACCEPTED
+        ledger.setSession(sessionId, "heard", account.sequence)
         val content = Incoming.parse(opened.content)
         val wasConfirmed = device.confirmedOnce
 
@@ -205,6 +205,7 @@ internal class Receiver(
             ledger.set(device, "confirmed_once", true)
             ledger.set(device, "waiting_since", 0)
             ledger.set(device, "starts", 0)
+            ledger.set(device, "first_start", 0)
             if (info.generation > device.generation) ledger.set(device, "generation", info.generation)
             release(user, device.id, info.tag, sessionId)
         }
@@ -216,7 +217,7 @@ internal class Receiver(
                 obeyStartOver(user, device.id, sessionId)
                 handle(user, device.id, content, e.serverTs)
             } else if (wasConfirmed || content.type in Contents.NEEDS_CONFIRMATION || content.type.startsWith("sync.")) {
-                ledger.hold(user, device.id, info.tag, opened.content, e.serverTs, now())
+                ledger.hold(user, device.id, info.tag, opened.content, Kind.wakes(content.type), e.serverTs, now())
                 if (content.type == Kind.HELLO) content.bytes("tok", 32)?.let { ledger.setSession(sessionId, "held_token", it) }
             } else {
                 handle(user, device.id, content, e.serverTs)
@@ -226,8 +227,7 @@ internal class Receiver(
         val session = all.firstOrNull { it.id == sessionId }
         if (session != null && accepted && ledger.answerDue(session, device, all, envelope.type)) {
             // An empty message, so that the other side knows that this session works. The [Sender] writes it.
-            val gap = if (info.initiator) MINUTE else HOUR
-            ledger.setSession(sessionId, "answer_at", maxOf(now(), session.ackedAt + gap))
+            ledger.setSession(sessionId, "answer_at", maxOf(now(), session.ackedAt + HOUR))
             ledger.setSession(sessionId, "answers", 0)
         }
 
@@ -264,7 +264,6 @@ internal class Receiver(
             val message = contents.showUnconfirmed(h.first, content, h.third) ?: -1
             db.execute("UPDATE held SET message = ? WHERE id = ?", message, id)
         }
-        db.execute("DELETE FROM held WHERE at < ?", now() - Rules.TTL)
     }
 
     /** The peer started over: whatever it had before this session does not work for it any more (§5.6). */

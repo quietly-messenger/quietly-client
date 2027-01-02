@@ -111,7 +111,7 @@ internal class People(private val ledger: Ledger, private val store: MessageStor
     fun fingerprint(user: String): ByteArray? = db.query("SELECT fingerprint FROM contacts WHERE user_id = ?", user) { it.blobOrNull(0) }.firstOrNull()
 
     /** A newer contact token from a "hello". */
-    fun token(user: String, token: ByteArray, version: Long) {
+    fun token(user: String, device: Int, token: ByteArray, version: Long) {
         val first = db.query(
             """
             SELECT 1 FROM contacts c WHERE c.user_id = ? AND c.token_ver = 0 AND c.state = ${ContactState.ACCEPTED.ordinal}
@@ -121,7 +121,14 @@ internal class People(private val ledger: Ledger, private val store: MessageStor
             user,
         ) { true }.isNotEmpty()
         if (first) note(user, MessageKind.ACCEPTED, null)
-        db.execute("UPDATE contacts SET token = ?, token_ver = ? WHERE user_id = ? AND (token_ver < ? OR (token IS NULL AND token_ver = ?))", token, version, user, version, version)
+        // A number from a device that is not listed any more says nothing: it may have left a useless token behind.
+        db.execute(
+            """
+            UPDATE contacts SET token = ?, token_ver = ?, token_dev = ? WHERE user_id = ? AND (token_ver < ? OR (token IS NULL AND token_ver = ?)
+              OR NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = contacts.user_id AND d.device_id = contacts.token_dev AND d.peer IS NOT NULL))
+            """,
+            token, version, device, user, version, version,
+        )
         store.changed(user)
     }
 }

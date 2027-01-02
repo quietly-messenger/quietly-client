@@ -812,6 +812,10 @@ class Strings(val english: Boolean) {
         "Цей пристрій від’єднано від акаунта. Старі повідомлення лишаються тут, нові не надходять.",
         "This device was removed from the account. Old messages stay here, new ones do not arrive.",
     )
+    val troubleClock = t(
+        "Годинник цього пристрою помиляється більш ніж на добу. Перевір дату й час у налаштуваннях.",
+        "The clock of this device is wrong by more than a day. Check the date and time in its settings.",
+    )
     val troubleGap = t(
         "Поки тебе не було, скринька переповнилася, і частина повідомлень не дійшла. Попроси надіслати їх ще раз.",
         "Your mailbox was full while you were away, and some messages did not arrive. Ask people to send them again.",

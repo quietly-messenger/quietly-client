@@ -14,6 +14,8 @@ import org.quietly.client.crypto.Pin
 import org.quietly.client.crypto.SignedList
 import org.quietly.client.db.int
 import org.quietly.client.db.longOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlin.math.abs
 import kotlin.random.Random
 
 /** What the account needs from time to time: fresh prekeys, a signed list that is not old, the start counter. */
@@ -59,10 +61,18 @@ internal class Upkeep(
         rotatePrekeys()
         refreshList()
         deleteOldKeys()
-        db.transaction {
-            db.execute("DELETE FROM seen WHERE at < ?", now() - 2 * Rules.TTL)
-            db.execute("DELETE FROM contents WHERE created_at < ?", now() - Rules.TTL)
-            db.execute("DELETE FROM early WHERE at < ?", now() - Rules.TTL)
+        clockWrong.value = abs(server.clockDifference) > DAY
+        if (!clockWrong.value) deleteByAge()
+    }
+
+    /** True while nothing may be deleted because of its age: with a wrong clock everything looks old. */
+    val clockWrong = MutableStateFlow(false)
+
+    private fun deleteByAge() = db.transaction {
+        for ((table, column, age) in AGES) {
+            // A time in the future was written with a wrong clock.
+            db.execute("UPDATE $table SET $column = ? WHERE $column > ?", now(), now() + 5 * MINUTE)
+            db.execute("DELETE FROM $table WHERE $column < ?", now() - age)
         }
     }
 
@@ -188,5 +198,12 @@ internal class Upkeep(
             ledger.device(user, id)?.let { ledger.set(it, "hello_due", at) }
             ledger.check(user, id, at)
         }
+    }
+
+    private companion object {
+        val AGES = listOf(
+            Triple("seen", "at", Rules.ID_MEMORY), Triple("ids", "at", Rules.ID_MEMORY), Triple("contents", "created_at", Rules.TTL),
+            Triple("early", "at", Rules.TTL), Triple("held", "at", Rules.TTL), Triple("parked", "at", Rules.PARKED_FOR),
+        )
     }
 }

@@ -159,6 +159,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
                 reply?.ref?.sender, reply?.ref?.id, reply?.quote, sentAtMs, serverAtMs, status.ordinal,
             )
             if (id == -1L) return@transaction null
+            db.execute("INSERT OR IGNORE INTO ids (sender, msg_id, at) VALUES (?, ?, ?)", ref.sender, ref.id, if (serverAtMs > 0) serverAtMs else sentAtMs)
             for (a in attachments) putAttachment(id, a)
             if (ref.sender != chat && kind <= MessageKind.UNDECRYPTABLE) {
                 // Writing in a chat means having seen it.
@@ -168,6 +169,17 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         }
         if (row != null) changed(chat)
         return row
+    }
+
+    /** Whether this message is or was here. Remembered for some time after it was deleted. */
+    fun known(ref: MessageRef): Boolean = db.query(
+        "SELECT 1 FROM ids WHERE sender = ? AND msg_id = ? UNION ALL SELECT 1 FROM messages WHERE sender = ? AND msg_id = ? LIMIT 1", ref.sender, ref.id, ref.sender, ref.id,
+    ) { true }.isNotEmpty()
+
+    /** As if it had never been here. Returns the files that the caller has to remove. */
+    fun forget(id: Long, ref: MessageRef): List<String> = db.transaction {
+        db.execute("DELETE FROM ids WHERE sender = ? AND msg_id = ?", ref.sender, ref.id)
+        filesOf("message = ?", id).also { db.execute("DELETE FROM messages WHERE id = ?", id) }
     }
 
     /** Moves the status forward. A late "sent" does not replace "delivered". */

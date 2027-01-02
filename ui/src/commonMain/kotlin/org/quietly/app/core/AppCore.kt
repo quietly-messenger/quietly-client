@@ -92,6 +92,9 @@ enum class Trouble {
 
     /** The mailbox was full for a while, and some messages did not arrive. */
     GAP,
+
+    /** The date or time of this device is wrong by more than a day. */
+    CLOCK,
 }
 
 sealed interface Stage {

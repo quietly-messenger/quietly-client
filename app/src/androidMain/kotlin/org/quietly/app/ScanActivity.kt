@@ -86,7 +86,6 @@ class ScanActivity : ComponentActivity() {
         const val TITLE = "title"
         const val TEXT = "text"
 
-        /** Safety codes are bytes, and every byte has to come back as it was. */
-        private val HINTS = mapOf(DecodeHintType.CHARACTER_SET to "ISO-8859-1", DecodeHintType.TRY_HARDER to true)
+        private val HINTS = mapOf(DecodeHintType.TRY_HARDER to true)
     }
 }

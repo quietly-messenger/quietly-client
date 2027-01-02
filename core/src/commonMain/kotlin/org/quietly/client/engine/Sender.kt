@@ -85,6 +85,7 @@ internal class Sender(
             ledger.set(device, "generation", generation)
             ledger.set(device, "restored", false)
             ledger.set(device, "starts", device.starts + 1)
+            if (device.starts == 0) ledger.set(device, "first_start", now())
             ledger.set(device, "started_at", now())
             val id = ledger.addSession(d.userId, d.id, started.session, account.sequence, null, recovery)
             if (plan.startOver) {
@@ -142,11 +143,19 @@ internal class Sender(
 
         val movesOver = session.info.confirmed || fresh != null || all.all { it.id == session.id || it.info.setAside || it.info.receiveOnly }
         var room = room(session)
+        val tooOld = if (session.info.confirmed || ledger.device(user, device)!!.starts < 2) emptySet() else {
+            // Nobody answers there. One old tablet must not get the same messages day after day.
+            val before = open.filter { it.sentBefore && Kind.repeats(it.kind) }
+            before.dropLast((Rules.REPEAT_MAX - ledger.repeatsIn(session.id)).coerceAtLeast(0)).map { it.id }.toSet()
+        }
         for (c in open) {
             if (room == 0) break // the rest goes out after the confirmation, which looks here again
-            if (c.sentBefore && !(Kind.repeats(c.kind) && movesOver)) continue
+            if (c.sentBefore && !(Kind.repeats(c.kind) && movesOver) || c.id in tooOld) continue
             if (!seal(d, person, session.id, c, startOver || session.recovery)) return Plan.Nothing
             room--
+        }
+        if (session.info.confirmed) {
+            for ((at, c) in ledger.lost(d, session.id)) if (at <= now() && !seal(d, person, session.id, c, recovery = false)) return Plan.Nothing
         }
         return plannedLater(d, session)
     }
@@ -158,7 +167,7 @@ internal class Sender(
     /** Writes the empty answers that are due (§5.5). One that is over a limit waits and is not dropped. */
     private fun answerAll(d: Device) {
         val all = ledger.sessions(d.userId, d.id)
-        for (s in all) {
+        for (s in all.sortedByDescending { it.heard }) {
             if ((s.answerAt ?: continue) > now()) continue
             if (s.info.receiveOnly || s.answers > 0 && (s.info.confirmed || !ledger.answerDue(s, d, all, 1))) {
                 ledger.setSession(s.id, "answer_at", null)
@@ -185,17 +194,23 @@ internal class Sender(
             d.helloDue?.takeIf { d.helloVersion < account.contactVersion },
             d.startOverAt?.takeIf { d.startOver },
             ledger.nextAnswer(d),
+            session?.takeIf { it.info.confirmed }?.let { s -> ledger.lost(d, s.id).minOfOrNull { it.first } },
         ).minOrNull()
         if (later != null) ledger.check(d.userId, d.id, maxOf(later, now() + 1))
         return Plan.Nothing
     }
 
-    /** When a new session may start, or null for now. A first message that nobody answers is repeated three times, or when the user writes again. */
+    /**
+     * When a new session may start, or null for now. To a device that never answered there are four starts, whoever
+     * wants them (§5.2). Later ones need a new message of the user or "try again", and a week.
+     */
     private fun mayStart(d: Device, open: List<Due>): Long? {
         if (d.starts == 0 || d.confirmedOnce) return null
-        val written = open.any { Kind.wakes(it.kind) && it.createdAt > d.startedAt }
-        val wait = if (written || d.starts == 1) DAY else if (d.starts == 2) 3 * DAY else if (d.starts == 3) 9 * DAY else Rules.TTL
-        return (d.startedAt + wait).takeIf { it > now() }
+        val at = if (d.starts < Rules.STARTS.size) d.firstStart + Rules.STARTS[d.starts] else {
+            if (open.none { Kind.wakes(it.kind) && it.createdAt > d.startedAt }) return now() + DAY // looked at again then, and nothing is sent
+            d.startedAt + Rules.ASKED_START
+        }
+        return at.takeIf { it > now() }
     }
 
     private fun startsToday() = db.query("SELECT count(*) FROM devices WHERE started_over > ?", now() - DAY) { it.int(0) }.single()
@@ -242,7 +257,7 @@ internal class Sender(
         ledger.saveSession(s.id, sealed.session)
         if (d.waitingSince == 0L && sealed.session.info.waitingSinceMs != 0L) ledger.set(d, "waiting_since", sealed.session.info.waitingSinceMs)
         ledger.post(c.id, d.userId, d.id, s.id, sealed.blob, !Kind.wakes(c.kind), if (first) s.info.fetchedAtMs + Rules.UNANSWERED else null)
-        ledger.sent(c.id, d.id, s.id)
+        ledger.sent(c.id, d.id, s.id, now())
         return true
     }
 

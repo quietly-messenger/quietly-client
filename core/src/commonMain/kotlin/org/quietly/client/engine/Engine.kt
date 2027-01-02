@@ -93,6 +93,9 @@ class Engine(
     /** Messages that the server refused because the queue was full. */
     val gap: StateFlow<Gap?> = _gap
 
+    /** The clock of this device is more than a day wrong. Nothing is deleted by age then (§5.5). */
+    val clockWrong: StateFlow<Boolean> = upkeep.clockWrong
+
     val me: String get() = account.userId!!
     val username: String get() = account.username!!
     val host: String get() = server.host
@@ -500,6 +503,8 @@ class Engine(
                 "DELETE FROM deliveries WHERE accepted = 0 AND content IN (SELECT id FROM contents WHERE message = ?) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.content = deliveries.content)",
                 message,
             )
+            // Somebody who never answered gets another start only when the user asks for it.
+            db.execute("UPDATE contents SET created_at = ? WHERE message = ?", now(), message)
             people.set(m.chat, "gone", false)
             media.tryAgain(message)
             ledger.check(m.chat, null, now())

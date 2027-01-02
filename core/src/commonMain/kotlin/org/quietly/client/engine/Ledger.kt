@@ -17,9 +17,21 @@ internal const val DAY = 24 * HOUR
 /** Parameters of PROTOCOL.md §17 that the client applies. */
 internal object Rules {
     const val TTL = 30 * DAY
+
+    /** A repeat can be sent after a month and then wait for another one. */
+    const val ID_MEMORY = 61 * DAY
     const val UNANSWERED = 24 * HOUR
     const val HELD_MAX = 200
-    const val HELD_MAX_DEVICE = 2000
+
+    /** From the second start in a row that nobody answered: how many old messages a start repeats. */
+    const val REPEAT_MAX = 20
+
+    /** When the starts towards a device that never answered are due, counted from the first. */
+    val STARTS = longArrayOf(0, DAY, 3 * DAY, 9 * DAY)
+    const val ASKED_START = 7 * DAY
+
+    /** How often a message that seems lost goes out again in a session that works. */
+    const val LOST_TRIES = 3
 
     /** When an answer that did not lead to a confirmation goes out again. */
     val ANSWER_AGAIN = longArrayOf(HOUR, 6 * HOUR, 24 * HOUR)
@@ -27,6 +39,7 @@ internal object Rules {
     const val REQUESTS_MAX = 100
     const val LOOKUPS_PER_HOUR = 20
     const val EARLY_MAX = 100
+    const val EARLY_DEL_MAX = 1000
     const val START_OVER_PER_DAY = 10
     const val EDIT_WINDOW = 24 * HOUR
     const val RECEIPT_DELAY = 3_000L
@@ -53,6 +66,7 @@ internal class Device(
     val restored: Boolean,
     val starts: Int,
     val startedAt: Long,
+    val firstStart: Long,
     val badRow: Int,
     val startOver: Boolean,
     val startOverAt: Long?,
@@ -79,6 +93,7 @@ internal class StoredSession(
     /** When an empty answer is due in this session, and how many went out for the same reason. */
     val answerAt: Long?,
     val answers: Int,
+    val heard: Long,
 )
 
 internal class Due(
@@ -118,12 +133,12 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     private fun devices(where: String, vararg args: Any?) = db.query(
         """
         SELECT user_id, device_id, ident, peer, added_at, last_manifest, generation, confirmed_once, restored, starts, started_at,
-          bad_row, start_over, start_over_at, started_over, hello_ver, hello_at, hello_due, waiting_since FROM devices $where
+          bad_row, start_over, start_over_at, started_over, hello_ver, hello_at, hello_due, waiting_since, first_start FROM devices $where
         """,
         *args,
     ) {
         Device(
-            it.text(0), it.int(1), it.blob(2), it.blobOrNull(3), it.long(4), it.long(5), it.long(6), it.bool(7), it.bool(8), it.int(9), it.long(10),
+            it.text(0), it.int(1), it.blob(2), it.blobOrNull(3), it.long(4), it.long(5), it.long(6), it.bool(7), it.bool(8), it.int(9), it.long(10), it.long(19),
             it.int(11), it.bool(12), it.longOrNull(13), it.long(14), it.long(15), it.long(16), it.longOrNull(17), it.long(18),
         )
     }
@@ -164,15 +179,15 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     // ---- sessions ----
 
     fun sessions(user: String, device: Int): List<StoredSession> = db.query(
-        "SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY id",
+        "SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers, heard FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY id",
         user, device, map = ::session,
     )
 
     fun session(id: Long): StoredSession? =
-        db.query("SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers FROM sessions WHERE id = ?", id, map = ::session).firstOrNull()
+        db.query("SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers, heard FROM sessions WHERE id = ?", id, map = ::session).firstOrNull()
 
     private fun session(r: Row) = StoredSession(
-        r.long(0), r.blob(1), crypto.info(r.blob(2)), r.long(3), r.longOrNull(4), r.bool(5), r.int(6), r.blobOrNull(7), r.long(8), r.longOrNull(9), r.int(10),
+        r.long(0), r.blob(1), crypto.info(r.blob(2)), r.long(3), r.longOrNull(4), r.bool(5), r.int(6), r.blobOrNull(7), r.long(8), r.longOrNull(9), r.int(10), r.long(11),
     )
 
     fun addSession(user: String, device: Int, s: Session, seq: Long, firstSeq: Long?, recovery: Boolean): Long = db.insert(
@@ -207,8 +222,13 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
         db.execute("UPDATE sessions SET $column = ? WHERE id = ?", value, id)
     }
 
+    /** Of what it held, text and photos stay until they have been shown, for all deleted sessions of a device together (§5.5). */
     fun deleteSession(id: Long) {
+        val (user, device) = db.query("SELECT user_id, device_id FROM sessions WHERE id = ?", id) { it.text(0) to it.int(1) }.firstOrNull() ?: return
         db.execute("DELETE FROM sessions WHERE id = ?", id)
+        val orphans = "user_id = ? AND device_id = ? AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = held.user_id AND s.device_id = held.device_id AND s.tag = held.tag)"
+        db.execute("DELETE FROM held WHERE visible = 0 AND $orphans", user, device)
+        db.execute("DELETE FROM held WHERE $orphans AND id NOT IN (SELECT id FROM held WHERE $orphans ORDER BY id DESC LIMIT ?)", user, device, user, device, Rules.HELD_MAX)
     }
 
     /** The session to send in, or null if a new one is needed. Deletes what the library says is too much. */
@@ -253,9 +273,36 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     fun nextDue(user: String, now: Long): Long? =
         db.query("SELECT min(due) FROM contents WHERE user_id = ? AND ready = 1 AND due > ?", user, now) { it.longOrNull(0) }.single()
 
-    fun sent(content: Long, device: Int, session: Long) {
-        db.execute("INSERT OR IGNORE INTO deliveries (content, device_id, session) VALUES (?, ?, ?)", content, device, session)
+    fun sent(content: Long, device: Int, session: Long, now: Long) {
+        db.execute(
+            "INSERT INTO deliveries (content, device_id, session, at) VALUES (?, ?, ?, ?) ON CONFLICT (content, device_id, session) DO UPDATE SET at = excluded.at, again = again + 1",
+            content, device, session, now,
+        )
     }
+
+    /** How many of the messages that went out in [session] had been sent in an earlier one. */
+    fun repeatsIn(session: Long): Int = db.query(
+        "SELECT count(*) FROM deliveries x WHERE x.session = ? AND EXISTS (SELECT 1 FROM deliveries y WHERE y.content = x.content AND y.device_id = x.device_id AND y.session < x.session)",
+        session,
+    ) { it.int(0) }.single()
+
+    /**
+     * Messages that seem to be lost in a session that works: a later one has had its receipt for a day, and they have
+     * none (§5.7). With the time at which each is due again.
+     */
+    fun lost(d: Device, session: Long): List<Pair<Long, Due>> = db.query(
+        """
+        SELECT c.id, c.user_id, c.session, c.msg_id, c.kind, c.body, c.ts, c.message, c.created_at, max(x.at, min(r.at)) + $DAY
+        FROM deliveries x JOIN contents c ON c.id = x.content
+          JOIN deliveries y ON y.session = x.session AND y.device_id = x.device_id AND y.content > x.content
+          JOIN receipts_in r ON r.content = y.content AND r.device_id = y.device_id
+        WHERE x.session = ? AND x.device_id = ? AND x.accepted = 1 AND x.again < ?
+          AND NOT EXISTS (SELECT 1 FROM receipts_in z WHERE z.content = x.content AND z.device_id = x.device_id)
+        GROUP BY c.id ORDER BY c.id
+        """,
+        session, d.id, Rules.LOST_TRIES,
+    ) { it.long(9) to Due(it.long(0), it.text(1), it.longOrNull(2), it.text(3), it.text(4), it.text(5), it.long(6), it.longOrNull(7), it.long(8), true) }
+        .filter { Kind.repeats(it.second.kind) }
 
     // ---- outbox ----
 
@@ -284,11 +331,9 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
         db.execute("INSERT OR IGNORE INTO seen (id, sha, at) VALUES (?, ?, ?)", id, sha, now)
     }
 
-    fun hold(user: String, device: Int, tag: ByteArray, content: ByteArray, serverTs: Long, now: Long) {
-        db.execute("INSERT INTO held (user_id, device_id, tag, content, server_ts, at) VALUES (?, ?, ?, ?, ?, ?)", user, device, tag, content, serverTs, now)
+    fun hold(user: String, device: Int, tag: ByteArray, content: ByteArray, visible: Boolean, serverTs: Long, now: Long) {
+        db.execute("INSERT INTO held (user_id, device_id, tag, content, visible, server_ts, at) VALUES (?, ?, ?, ?, ?, ?, ?)", user, device, tag, content, visible, serverTs, now)
         // The sender keeps to this number in each session, so nothing of theirs is lost (Sender.room).
         db.execute("DELETE FROM held WHERE user_id = ? AND device_id = ? AND tag = ? AND id NOT IN (SELECT id FROM held WHERE user_id = ? AND device_id = ? AND tag = ? ORDER BY id DESC LIMIT ?)", user, device, tag, user, device, tag, Rules.HELD_MAX)
-        // Held content outlives its session, and somebody may start one session after the other.
-        db.execute("DELETE FROM held WHERE user_id = ? AND device_id = ? AND id NOT IN (SELECT id FROM held WHERE user_id = ? AND device_id = ? ORDER BY id DESC LIMIT ?)", user, device, user, device, Rules.HELD_MAX_DEVICE)
     }
 }

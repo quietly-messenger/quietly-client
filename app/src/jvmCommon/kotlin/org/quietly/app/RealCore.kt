@@ -50,6 +50,7 @@ import org.quietly.client.api.ServerUrl
 import org.quietly.client.api.Usernames
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.CryptoException
+import org.quietly.client.crypto.Encoding
 import org.quietly.client.db.Attachment
 import org.quietly.client.db.AttachmentKind
 import org.quietly.client.db.ContactState
@@ -187,11 +188,11 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
             }
         }
         s.scope.launch {
-            combine(s.engine.trouble, s.engine.gap) { t, gap ->
+            combine(s.engine.trouble, s.engine.gap, s.engine.clockWrong) { t, gap, clock ->
                 when (t) {
                     AccountTrouble.KEY_CHANGED -> Trouble.KEY_CHANGED
                     AccountTrouble.REMOVED -> Trouble.REMOVED
-                    null -> if (gap != null) Trouble.GAP else null
+                    null -> if (gap != null) Trouble.GAP else if (clock) Trouble.CLOCK else null
                 }
             }.collect { trouble.value = it }
         }
@@ -379,7 +380,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     override suspend fun acceptNewKeys(chatId: String) = use(Unit) { it.engine.acceptKeys(chatId) }
 
     override suspend fun safetyNumber(chatId: String): SafetyNumber? = use(null) { s ->
-        s.engine.safetyNumber(chatId)?.let { SafetyNumber(it.digits.filter(Char::isDigit).chunked(5), QrCodes.of(it.qr)) }
+        s.engine.safetyNumber(chatId)?.let { SafetyNumber(it.digits.filter(Char::isDigit).chunked(5), QrCodes.of(Encoding.b64url(it.qr))) }
     }
 
     override suspend fun myQr(): QrMatrix? = use(null) { s -> QrCodes.of(Codes.contact(Codes.Contact(s.engine.host, s.engine.username, s.engine.fingerprint()))) }

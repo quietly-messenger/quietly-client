@@ -302,7 +302,7 @@ class RealCoreTest {
         val x = a.core.safetyNumber(ids.first)!!
         assertEquals(12, x.groups.size)
         assertEquals(x.groups, b.core.safetyNumber(ids.second)!!.groups)
-        val raw = String(b.core.session!!.engine.safetyNumber(ids.second)!!.qr, Charsets.ISO_8859_1)
+        val raw = org.quietly.client.crypto.Encoding.b64url(b.core.session!!.engine.safetyNumber(ids.second)!!.qr)
         assertEquals(ScanResult.NOT_OURS, a.core.scanned("https://example.org", ids.first))
         assertEquals(ScanResult.VERIFIED, a.core.scanned(raw, null))
         a.waitFor("the mark") { a.core.chats.value!!.single().verifiedAtMs != null }

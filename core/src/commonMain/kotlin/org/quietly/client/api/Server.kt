@@ -71,6 +71,9 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
     /** The server's time, for everything that the server checks against its clock. */
     fun time(): Long = nowMs() + clockOffset
 
+    /** How far the clock of this device is behind the server's, as of the last answer. */
+    val clockDifference: Long get() = clockOffset
+
     override fun close() = http.close()
 
     // ---- without an account ----

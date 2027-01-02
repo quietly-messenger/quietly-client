@@ -401,7 +401,7 @@ class EngineTest {
         b.db.execute("UPDATE contents SET due = 0 WHERE kind = 'ack'")
         b.engineLine.block = { false }
         // Pretends that the answer went out before and was lost.
-        b.db.execute("INSERT OR IGNORE INTO deliveries (content, device_id, session) SELECT id, device_id, session FROM contents WHERE kind = 'ack'")
+        b.db.execute("INSERT OR IGNORE INTO deliveries (content, device_id, session, at) SELECT id, device_id, session, 0 FROM contents WHERE kind = 'ack'")
         b.later = HOUR + MINUTE
         b.restart().online()
         b.waitFor("the text") { "first" in b.texts(a.engine.me) }
@@ -420,5 +420,126 @@ class EngineTest {
         assertEquals(0, receipted()) // it would show that B is there
         a.engine.send(b.engine.me, "two")
         a.waitFor("both") { receipted() == 1 }
+    }
+
+    private fun TestUser.count(sql: String) = db.query("SELECT count(*) FROM $sql") { it.int(0) }.single()
+
+    private fun TestUser.at(time: Long): TestUser {
+        offline()
+        later = time
+        return restart().online()
+    }
+
+    /** Somebody who is away for weeks gets four starts, and the later ones repeat only the newest messages (§5.2, §5.7). */
+    @Test
+    fun aSilentContactGetsFourStartsAndThenOnlyWhatTheUserAsksFor() {
+        val a = user("alice").online()
+        val b = user("bob")
+        val chat = a.startChat(b.name)
+        val ids = (1..25).map { a.engine.send(chat, "m$it") }
+        a.waitFor("sent") { a.engine.store.message(ids.last())!!.status == MessageStatus.SENT }
+        fun starts() = a.db.query("SELECT starts FROM devices WHERE user_id = ?", chat) { it.int(0) }.single()
+        assertEquals(1, starts())
+        for ((day, n) in listOf(1 to 2, 2 to 2, 3 to 3, 8 to 3, 9 to 4, 20 to 4)) {
+            a.at(day * DAY + HOUR)
+            a.waitFor("start $n on day $day") { starts() == n && a.count("outbox") == 0 }
+            Thread.sleep(700)
+            assertEquals(n, starts(), "day $day")
+            if (n > 1) assertEquals(Rules.REPEAT_MAX, a.count("deliveries WHERE session = (SELECT max(id) FROM sessions)"))
+        }
+        assertEquals(20, a.db.query("SELECT d.content FROM deliveries d JOIN contents c ON c.id = d.content WHERE d.session = (SELECT max(id) FROM sessions) AND c.message >= ?", ids[5]) { it.int(0) }.size)
+        a.engine.retry(ids.last())
+        a.waitFor("the start that the user asked for") { starts() == 5 && a.count("outbox") == 0 }
+        b.online()
+        b.waitFor("the request") { b.engine.store.requests().firstOrNull() }
+        b.engine.accept(a.engine.me)
+        b.waitFor("everything, once") { b.texts(a.engine.me).filter { it.startsWith("m") }.sorted() == (1..25).map { "m$it" }.sorted() }
+    }
+
+    /** A receipt for a later message says that an earlier one got lost (§5.7). */
+    @Test
+    fun aMessageThatGotLostInAWorkingSessionIsSentAgain() {
+        val (a, b) = friends()
+        val one = a.engine.send(b.engine.me, "one")
+        val two = a.engine.send(b.engine.me, "two")
+        a.waitFor("receipts") { a.engine.store.message(one)!!.status == MessageStatus.DELIVERED && a.engine.store.message(two)!!.status == MessageStatus.DELIVERED }
+        a.offline()
+        a.db.execute("DELETE FROM receipts_in WHERE content = (SELECT id FROM contents WHERE message = ?)", one)
+        b.db.execute("DELETE FROM messages WHERE body = 'one'")
+        b.db.execute("DELETE FROM ids WHERE msg_id NOT IN (SELECT msg_id FROM messages)")
+        val sessions = a.count("sessions")
+        a.at(23 * HOUR)
+        Thread.sleep(1_500)
+        assertFalse("one" in b.texts(a.engine.me))
+        a.at(DAY + HOUR)
+        b.waitFor("the lost message") { "one" in b.texts(a.engine.me) }
+        assertEquals(sessions, a.count("sessions"))
+        a.waitFor("its receipt") { a.count("receipts_in r JOIN contents c ON c.id = r.content WHERE c.message = $one") == 1 }
+    }
+
+    /** What was deleted stays deleted when it comes again, and its sender does not learn at once that somebody is there. */
+    @Test
+    fun aRepeatBringsNothingBack() {
+        val (a, b) = friends()
+        val one = a.engine.send(b.engine.me, "one")
+        val two = a.engine.send(b.engine.me, "two")
+        a.waitFor("receipts") { a.engine.store.message(one)!!.status == MessageStatus.DELIVERED && a.engine.store.message(two)!!.status == MessageStatus.DELIVERED }
+        b.engine.clear(a.engine.me)
+        a.offline()
+        a.db.execute("DELETE FROM receipts_in WHERE content = (SELECT id FROM contents WHERE message = ?)", one)
+        a.at(DAY + HOUR)
+        b.waitFor("the repeat") { b.count("receipts_out WHERE quiet = 1") == 1 }
+        assertEquals(emptyList(), b.texts(a.engine.me))
+        assertEquals(0, a.count("receipts_in r JOIN contents c ON c.id = r.content WHERE c.message = $one"))
+        a.engine.send(b.engine.me, "three")
+        a.waitFor("the receipt together with another") { a.count("receipts_in r JOIN contents c ON c.id = r.content WHERE c.message = $one") == 1 }
+        assertEquals(listOf("three"), b.texts(a.engine.me))
+    }
+
+    /** A removed device may have left a useless token with a high number (§11.1). */
+    @Test
+    fun aTokenFromADeviceThatIsGoneDoesNotCount() {
+        val (a, b) = friends()
+        a.db.execute("UPDATE contacts SET token = zeroblob(32), token_ver = 999, token_dev = 7 WHERE user_id = ?", b.engine.me)
+        b.db.execute("UPDATE devices SET hello_ver = 0 WHERE user_id = ?", a.engine.me)
+        b.engine.send(a.engine.me, "hi")
+        a.waitFor("the right token") { a.db.query("SELECT token_ver FROM contacts WHERE user_id = ?", b.engine.me) { it.int(0) }.single() == 1 }
+        // From a device that is listed, only a higher number counts.
+        a.db.execute("UPDATE contacts SET token_ver = 5 WHERE user_id = ?", b.engine.me)
+        b.db.execute("UPDATE devices SET hello_ver = 0 WHERE user_id = ?", a.engine.me)
+        b.engine.send(a.engine.me, "hi again")
+        a.waitFor("the text") { "hi again" in a.texts(b.engine.me) }
+        assertEquals(5, a.db.query("SELECT token_ver FROM contacts WHERE user_id = ?", b.engine.me) { it.int(0) }.single())
+    }
+
+    /** With a wrong date everything looks old, and nothing may be deleted for that. */
+    @Test
+    fun aWrongClockDeletesNothing() {
+        val (a, b) = friends()
+        val seen = a.count("seen")
+        assertTrue(seen > 0)
+        a.at(300 * DAY)
+        a.waitFor("the warning") { a.engine.clockWrong.value }
+        Thread.sleep(500)
+        assertEquals(seen, a.count("seen"))
+        a.at(0)
+        a.waitFor("no warning") { !a.engine.clockWrong.value && a.engine.connection.value == Connection.ONLINE }
+        a.engine.send(b.engine.me, "ще тут")
+        b.waitFor("the text") { "ще тут" in b.texts(a.engine.me) }
+    }
+
+    /** Both times of the edit window are the sender's (§9.2). */
+    @Test
+    fun aLateEditCountsByTheTimesOfItsAuthor() {
+        val (a, b) = friends()
+        val one = a.engine.send(b.engine.me, "one")
+        val two = a.engine.send(b.engine.me, "two")
+        b.waitFor("texts") { "two" in b.texts(a.engine.me) }
+        b.db.execute("UPDATE messages SET server_at = server_at - ${3 * DAY}, sent_at = sent_at - ${3 * DAY} WHERE body = 'one'")
+        b.db.execute("UPDATE messages SET claimed_at = claimed_at - ${3 * DAY} WHERE body = 'two'")
+        a.engine.edit(two, "two!")
+        a.engine.edit(one, "one!")
+        b.waitFor("the edit") { "one!" in b.texts(a.engine.me) }
+        assertTrue("two" in b.texts(a.engine.me))
     }
 }

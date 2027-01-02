@@ -84,7 +84,7 @@ internal class People(private val ledger: Ledger, private val account: Account, 
         val v = c.verified
         val before = ledger.devicesOf(user).map { it.id }.toSet()
         if (v.keyChanged) {
-            for (d in before) ledger.removeDevice(user, d)
+            ledger.forgetDevices(user)
             db.execute("UPDATE contacts SET token = NULL, token_ver = 0, verified_at = NULL, stopped = ? WHERE user_id = ?", old.verified || old.stopped, user)
             // Sealed for the old key and never sent again under it.
             db.execute("DELETE FROM outbox WHERE user_id = ?", user)

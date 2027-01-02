@@ -223,6 +223,8 @@ class EngineTest {
             val (a, b) = friends()
             val before = b.engine.safetyNumber(a.engine.me)!!.digits
             if (verified) b.engine.setVerified(a.engine.me, true)
+            val early = b.engine.send(a.engine.me, "ще до нових ключів")
+            b.waitFor("a receipt") { b.engine.store.message(early)!!.status == MessageStatus.DELIVERED }
             val code = a.engine.recoveryCode!!
             a.offline()
             val c = TestUser(a.name).also(users::add).open()
@@ -250,6 +252,11 @@ class EngineTest {
                 b.engine.acceptKeys(a.engine.me)
             }
             c.waitFor("answer", 40) { "це ти?" in c.texts(b.engine.me) }
+            // The new device may have the number of the old one, but nothing that the old one got counts as its own.
+            b.waitFor("a receipt of the new device") { b.engine.store.message(id)!!.status == MessageStatus.DELIVERED }
+            assertEquals(MessageStatus.DELIVERED, b.engine.store.message(early)!!.status)
+            val got = b.db.query("SELECT r.device_id FROM receipts_in r JOIN contents c ON c.id = r.content WHERE c.message = ?", early) { it.int(0) }
+            assertTrue(got.isNotEmpty() && got.all { it < 0 }, "$got")
             // The old code is worth nothing now.
             val refused = kotlin.runCatching { kotlinx.coroutines.runBlocking { c.entrance().checkRecovery(c.server, a.name, code) } }.exceptionOrNull()
             assertEquals(org.quietly.client.crypto.RecoveryStatus.REPLACED, (refused as RecoveryRefused).status)

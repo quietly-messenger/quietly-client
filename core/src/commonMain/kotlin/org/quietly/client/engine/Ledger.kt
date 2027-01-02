@@ -178,6 +178,15 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
         db.execute("UPDATE devices SET peer = NULL, check_at = NULL WHERE user_id = ? AND device_id = ?", user, id)
     }
 
+    /** After a reset a new device may have the number of an old one, and nothing of the old one is true for it (§3.6). */
+    fun forgetDevices(user: String) {
+        for (t in listOf("sessions", "held", "devices")) db.execute("DELETE FROM $t WHERE user_id = ?", user)
+        db.execute("DELETE FROM contents WHERE user_id = ? AND device_id IS NOT NULL", user)
+        // What they got stays known, under a number that no device has.
+        for (t in listOf("deliveries", "receipts_in")) db.execute("UPDATE OR REPLACE $t SET device_id = -device_id WHERE device_id > 0 AND content IN (SELECT id FROM contents WHERE user_id = ?)", user)
+        db.execute("DELETE FROM receipts_out WHERE user_id = ? AND device_id > 0", user)
+    }
+
     fun forgetUser(user: String) {
         for (t in listOf("sessions", "held", "devices", "early", "receipts_out", "contents")) db.execute("DELETE FROM $t WHERE user_id = ?", user)
     }

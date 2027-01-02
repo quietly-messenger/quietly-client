@@ -83,6 +83,34 @@ class LinkTest {
     }
 
     @Test
+    fun aFirstMessageFromTheComputerReachesThePhoneWithItsContact() {
+        val phone = user("alice")
+        val pc = phone.linked("ПК")
+        pc.waitFor("the phone") { pc.db.query("SELECT 1 FROM devices WHERE user_id = ? AND peer IS NOT NULL", pc.engine.me) { true }.singleOrNull() }
+        // In the order in which it happened, whatever the delays are.
+        Own.wait = 0L..1500L
+        val others = List(4) { user("bob$it") }
+        for (bob in others) {
+            pc.startChat(bob.name)
+            pc.engine.send(bob.engine.me, "hi ${bob.name}")
+        }
+        val due = pc.db.query("SELECT due FROM contents WHERE user_id = ? ORDER BY id", pc.engine.me) { it.long(0) }
+        assertEquals(due.sorted(), due)
+        for (bob in others) phone.waitFor("hi ${bob.name}") { "hi ${bob.name}" in phone.texts(bob.engine.me) }
+
+        // And if they do get mixed up, the message waits for its contact.
+        val late = user("carol")
+        Own.wait = 3000L..3001L
+        pc.startChat(late.name)
+        pc.engine.send(late.engine.me, "am I lost?")
+        pc.db.execute("UPDATE contents SET due = due + 3000 WHERE id = (SELECT max(id) FROM contents WHERE user_id = ? AND kind = ?)", pc.engine.me, Sync.CONTACT)
+        phone.waitFor("the message alone") { phone.db.query("SELECT 1 FROM early WHERE chat = ?", late.engine.me) { true }.singleOrNull() }
+        assertNull(phone.engine.store.contact(late.engine.me))
+        phone.waitFor("both") { "am I lost?" in phone.texts(late.engine.me) }
+        assertEquals(0L, phone.db.query("SELECT count(*) FROM early") { it.long(0) }.single())
+    }
+
+    @Test
     fun bothDevicesShowTheSameChat() {
         val phone = user("alice")
         val bob = user("bob")

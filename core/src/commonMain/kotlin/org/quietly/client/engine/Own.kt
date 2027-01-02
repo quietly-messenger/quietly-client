@@ -79,8 +79,11 @@ internal class Own(
     // ---- what the others get ----
 
     private fun tell(kind: String, body: JsonObject, id: String = newId(crypto), ts: Long = now(), device: Int? = null, copyOf: Long? = null, ready: Boolean = true) {
-        // Not together with what went to a contact, because the server would see who belongs together (§12.4).
-        val row = ledger.addContent(me, kind, id, body.toString(), ts, now(), device = device, ready = ready, due = now() + random.nextLong(wait.first, wait.last + 1))
+        // Not together with what went to a contact, because the server would see who belongs together (§12.4). But never
+        // before what was told earlier: a message before its contact, or an edit before its message, would be lost.
+        val before = db.query("SELECT max(due) FROM contents WHERE user_id = ? AND ready = 1", me) { it.longOrNull(0) }.single() ?: 0
+        val due = maxOf(now() + random.nextLong(wait.first, wait.last + 1), before.coerceAtMost(now() + wait.last))
+        val row = ledger.addContent(me, kind, id, body.toString(), ts, now(), device = device, ready = ready, due = due)
         if (copyOf != null) db.execute("UPDATE contents SET copy_of = ? WHERE id = ?", copyOf, row)
     }
 

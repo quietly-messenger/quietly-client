@@ -3,6 +3,7 @@ package org.quietly.client.engine
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.quietly.client.crypto.Crypto
+import org.quietly.client.crypto.Encoding
 import org.quietly.client.db.ContactState
 import org.quietly.client.db.MessageKind
 import org.quietly.client.db.MessageRef
@@ -66,12 +67,10 @@ internal class Contents(
     private fun fromOwn(device: Int, c: Incoming, serverTs: Long) {
         when (c.type) {
             Sync.SENT -> {
-                val chat = c.text("peer")?.takeIf { it != account.userId && store.contact(it) != null }
-                val what = c.original("c")
-                if (chat != null && what != null) when (what.type) {
-                    Kind.TEXT, Kind.MEDIA -> message(account.userId!!, device, what, serverTs, unconfirmed = false, chat)
-                    Kind.REACT, Kind.EDIT, Kind.DEL -> change(account.userId!!, what, serverTs, chat)
-                }
+                val chat = c.text("peer")?.takeIf { it != account.userId && Encoding.isCanonicalUuid(it) }
+                // Nothing promises that the contact arrives first.
+                if (chat != null && store.contact(chat) == null) keep(account.userId!!, MessageRef(chat, UNKNOWN_CONTACT), c, serverTs, chat)
+                else if (chat != null) sentByOwn(chat, device, c, serverTs)
             }
             Sync.READ -> {
                 val chat = c.text("peer")
@@ -81,6 +80,7 @@ internal class Contents(
             Sync.CONTACT -> {
                 own.hearToken(c)
                 look += own.hearContacts(c, main = account.listInfo().devices.any { it.primary && it.id == device })
+                for (user in c.inners("c").mapNotNull { it.text("u") }) contactKnown(user)
             }
             Sync.RECEIPT -> for (id in c.texts("ids").take(Limits.RECEIPT_IDS)) {
                 val ref = MessageRef(account.userId!!, id)
@@ -98,6 +98,24 @@ internal class Contents(
             else -> return
         }
         if (c.id != null) owe(account.userId!!, device, c.id)
+    }
+
+    private fun sentByOwn(chat: String, device: Int, c: Incoming, serverTs: Long) {
+        val what = c.original("c") ?: return
+        when (what.type) {
+            Kind.TEXT, Kind.MEDIA -> message(account.userId!!, device, what, serverTs, unconfirmed = false, chat)
+            Kind.REACT, Kind.EDIT, Kind.DEL -> change(account.userId!!, what, serverTs, chat)
+        }
+    }
+
+    /** What another device of this account sent to [chat] before this one knew the contact. */
+    fun contactKnown(chat: String) {
+        if (store.contact(chat) == null) return
+        val waiting = db.query("SELECT id, content, server_ts FROM early WHERE ref_user = ? AND ref_id = ? ORDER BY id", chat, UNKNOWN_CONTACT) { Triple(it.long(0), it.blob(1), it.long(2)) }
+        for ((row, content, serverTs) in waiting) {
+            db.execute("DELETE FROM early WHERE id = ?", row)
+            sentByOwn(chat, 0, Incoming.parse(content) ?: continue, serverTs)
+        }
     }
 
     /** Shown for a message in a session that was never confirmed: no receipt, no download, no links. */
@@ -281,5 +299,8 @@ internal class Contents(
         val NEEDS_CONFIRMATION = setOf(Kind.HELLO, Kind.IDENT, Kind.RECEIPT)
         private val FROM_STRANGERS = setOf(Kind.TEXT, Kind.HELLO, Kind.DEL)
         private const val FEW = 5
+
+        /** In place of a message id in `early`: what waits for the contact itself. */
+        private const val UNKNOWN_CONTACT = "contact"
     }
 }

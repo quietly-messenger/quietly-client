@@ -335,6 +335,7 @@ class Engine(
         val known = people.find(f.userId)
         if (known == null) people.add(f.checked, ContactState.ACCEPTED) else people.update(f.checked)
         if (known?.state == ContactState.REQUEST) accept(f.userId) else if (known == null) own.contact(f.userId)
+        contents.contactKnown(f.userId)
         f.userId
     }
 

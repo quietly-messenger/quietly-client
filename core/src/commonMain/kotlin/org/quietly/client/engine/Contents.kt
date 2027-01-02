@@ -21,7 +21,7 @@ internal class Contents(
     private val crypto: Crypto,
     private val now: () -> Long,
     private val random: Random,
-    private val pointers: (List<Incoming>) -> List<org.quietly.client.db.Attachment>,
+    private val media: Media,
 ) {
     private val db get() = ledger.db
 
@@ -62,7 +62,10 @@ internal class Contents(
 
     fun confirm(user: String, message: Long, c: Incoming) {
         db.execute("UPDATE messages SET unconfirmed = 0 WHERE id = ?", message)
-        if (people.find(user)?.state == ContactState.ACCEPTED && c.id != null) owe(user, c.id)
+        if (people.find(user)?.state == ContactState.ACCEPTED && c.id != null) {
+            owe(user, c.id)
+            media.fetchPhotos(message)
+        }
         store.changed(user)
     }
 
@@ -70,19 +73,22 @@ internal class Contents(
         val id = c.id ?: return null
         val text = c.text("b")?.let { sanitizeForDisplay(it) }
         if (text != null && !textFits(text)) return null
-        val attachments = if (c.type == Kind.MEDIA) pointers(c.inners("att")) else emptyList()
-        if (c.type == Kind.TEXT && text.isNullOrBlank() || c.type == Kind.MEDIA && attachments.isEmpty()) return null
+        val contact = people.find(user)?.state == ContactState.ACCEPTED
+        val attachments = if (c.type == Kind.MEDIA) media.received(c.inners("att"), fetch = contact && !unconfirmed) else emptyList()
+        if (c.type == Kind.TEXT && text.isNullOrBlank()) return null
+        // Kinds of attachments that this version does not know leave a trace, because something was sent.
+        val kind = if (c.type == Kind.TEXT) MessageKind.TEXT else if (attachments.isEmpty()) MessageKind.UNSUPPORTED else MessageKind.MEDIA
         val reply = c.ref("re")?.takeIf { it.sender == user || it.sender == account.userId }
             ?.let { Reply(it, take(sanitizeForDisplay(c.inner("re")?.text("q").orEmpty()), Limits.QUOTE)) }
         val ref = MessageRef(user, id)
-        val row = store.add(user, ref, if (c.type == Kind.MEDIA) MessageKind.MEDIA else MessageKind.TEXT, text, time(c.ts, serverTs), serverTs, MessageStatus.NONE, reply, attachments)
+        val row = store.add(user, ref, kind, text, time(c.ts, serverTs), serverTs, MessageStatus.NONE, reply, attachments)
         if (row != null) {
             if (unconfirmed) db.execute("UPDATE messages SET unconfirmed = 1 WHERE id = ?", row)
             news += user
             early(ref)
         }
         // A repeat in another session gets a receipt again, because the first one may be lost.
-        if (!unconfirmed && people.find(user)?.state == ContactState.ACCEPTED) owe(user, id)
+        if (!unconfirmed && contact) owe(user, id)
         return row
     }
 

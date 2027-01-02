@@ -45,12 +45,16 @@ class LossyEngine(private val real: HttpClientEngine) : HttpClientEngine by real
     var dead = false
     val lost = AtomicInteger()
 
+    /** Requests for which this is true never leave. */
+    @Volatile
+    var block: (HttpRequestData) -> Boolean = { false }
+
     @InternalAPI
     override fun install(client: HttpClient) = super<HttpClientEngine>.install(client)
 
     @InternalAPI
     override suspend fun execute(data: HttpRequestData): HttpResponseData {
-        if (dead) throw IOException("no network")
+        if (dead || block(data)) throw IOException("no network")
         val answer = real.execute(data)
         val path = loseAnswersOf
         if (path != null && data.url.encodedPath.endsWith(path)) {
@@ -71,6 +75,7 @@ class TestUser(val name: String, val folder: Path = Files.createTempDirectory("q
     val server = Server(ServerUrl.parse(testServer!!, AddressRule { true }), engineLine, now)
     lateinit var db: SqlDatabase
     lateinit var engine: Engine
+    val vault = org.quietly.client.lock.FileVault(folder.resolve("files"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
     var crash: Throwable? = null
@@ -81,7 +86,7 @@ class TestUser(val name: String, val folder: Path = Files.createTempDirectory("q
     }
 
     fun load(): TestUser {
-        engine = Engine(db, MessageStore(db) { Normalizer.normalize(it, Normalizer.Form.NFC) }, testCrypto, server, now, Random.Default)
+        engine = Engine(db, MessageStore(db) { Normalizer.normalize(it, Normalizer.Form.NFC) }, testCrypto, server, now, Random.Default, vault)
         return this
     }
 

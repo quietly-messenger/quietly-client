@@ -347,7 +347,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     private fun load(tail: String, vararg args: Any?): List<Message> = db.transaction {
         val plain = db.query(
             """
-            SELECT m.id, m.chat, m.sender, m.msg_id, m.kind, m.body, m.reply_sender, m.reply_id, m.reply_quote, m.sent_at, m.server_at, m.status, m.edited_at, m.deleted
+            SELECT m.id, m.chat, m.sender, m.msg_id, m.kind, m.body, m.reply_sender, m.reply_id, m.reply_quote, m.sent_at, m.server_at, m.status, m.edited_at, m.deleted, m.unconfirmed
             FROM messages m ${tail.replaceFirst("WHERE ", "WHERE m.deleted < $HIDDEN AND ")}
             """,
             *args,
@@ -357,7 +357,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
                 body = r.textOrNull(5),
                 reply = r.textOrNull(6)?.let { Reply(MessageRef(it, r.text(7)), r.textOrNull(8).orEmpty()) },
                 sentAtMs = r.long(9), serverAtMs = r.long(10), status = MessageStatus.entries[r.int(11)],
-                editedAtMs = r.longOrNull(12), deleted = r.bool(13),
+                editedAtMs = r.longOrNull(12), deleted = r.bool(13), unconfirmed = r.bool(14),
             )
         }
         if (plain.isEmpty()) return@transaction plain
@@ -378,12 +378,12 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     private fun attachment(r: Row) = Attachment(
         position = r.int(1), kind = AttachmentKind.entries[r.int(2)], state = AttachmentState.entries[r.int(3)], size = r.long(4), mime = r.text(5),
         name = r.textOrNull(6), width = r.longOrNull(7)?.toInt(), height = r.longOrNull(8)?.toInt(), thumb = r.blobOrNull(9), expiresAtMs = r.longOrNull(10),
-        objectId = r.textOrNull(11), key = r.blobOrNull(12), digest = r.blobOrNull(13), file = r.textOrNull(14), writeKey = r.blobOrNull(15),
+        objectId = r.textOrNull(11), key = r.blobOrNull(12), digest = r.blobOrNull(13), file = r.textOrNull(14), writeKey = r.blobOrNull(15), moved = r.long(16),
     )
 
     private fun contact(r: Row) = Contact(
         userId = r.text(0), username = r.text(1), name = r.textOrNull(2), state = ContactState.entries[r.int(3)], verifiedAtMs = r.longOrNull(4),
-        muted = r.bool(5), draft = r.textOrNull(6), addedAtMs = r.long(7),
+        muted = r.bool(5), draft = r.textOrNull(6), addedAtMs = r.long(7), stopped = r.bool(8), gone = r.bool(9), answered = r.bool(10),
     )
 
     companion object {
@@ -393,9 +393,9 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         private const val HIDDEN = 2
         private const val GONE = 3
 
-        private const val CONTACT = "c.user_id, c.username, c.name, c.state, c.verified_at, c.muted, c.draft, c.added_at"
-        private const val CONTACT_COLUMNS = 8
-        private const val ATTACHMENT = "position, kind, state, size, mime, name, width, height, thumb, expires_at, object_id, enc_key, digest, file, write_key"
+        private const val CONTACT = "c.user_id, c.username, c.name, c.state, c.verified_at, c.muted, c.draft, c.added_at, c.stopped, c.gone, c.token_ver > 0"
+        private const val CONTACT_COLUMNS = 11
+        private const val ATTACHMENT = "position, kind, state, size, mime, name, width, height, thumb, expires_at, object_id, enc_key, digest, file, write_key, moved"
 
         /**
          * Turns what the user typed into an FTS5 query: every word must occur, as the beginning of a

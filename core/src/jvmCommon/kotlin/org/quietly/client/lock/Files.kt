@@ -82,7 +82,7 @@ object DurableFiles {
         }
     }
 
-    private fun create(file: Path) {
+    internal fun create(file: Path) {
         if (posix(file)) {
             Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         } else {

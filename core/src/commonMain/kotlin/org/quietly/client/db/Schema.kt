@@ -214,7 +214,11 @@ internal object Schema {
             "CREATE INDEX early_by_ref ON early (ref_user, ref_id)",
             "CREATE TABLE parked (id TEXT PRIMARY KEY, sealed BLOB NOT NULL, tier TEXT NOT NULL, server_ts INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
             "ALTER TABLE messages ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE attachments ADD COLUMN uploaded INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE attachments ADD COLUMN moved INTEGER NOT NULL DEFAULT 0", // encrypted bytes that are up or down so far
+            "ALTER TABLE attachments ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE attachments ADD COLUMN next_try INTEGER NOT NULL DEFAULT 0",
+            // Objects that the server should delete.
+            "CREATE TABLE trash (object_id TEXT PRIMARY KEY, write_key BLOB NOT NULL) WITHOUT ROWID",
         ),
     )
 

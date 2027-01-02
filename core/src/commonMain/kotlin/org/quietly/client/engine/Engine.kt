@@ -21,6 +21,7 @@ import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.SafetyDigits
 import org.quietly.client.db.ContactState
+import org.quietly.client.db.Attachment
 import org.quietly.client.db.Message
 import org.quietly.client.db.MessageKind
 import org.quietly.client.db.MessageRef
@@ -52,12 +53,16 @@ class Engine(
     private val server: Server,
     private val now: () -> Long,
     private val random: Random,
-    private val deleteFile: (String) -> Unit = {},
+    private val vault: Vault,
 ) {
     private val account = Account(db, crypto)
     private val ledger = Ledger(db, crypto)
     private val people = People(ledger, store, crypto, server.host, now)
-    private val contents = Contents(ledger, store, account, people, crypto, now, random, ::pointers)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val up = Channel<Unit>(Channel.CONFLATED)
+    private val down = Channel<Unit>(Channel.CONFLATED)
+    private val media = Media(ledger, store, people, crypto, server, vault, now) { wake.trySend(Unit) }
+    private val contents = Contents(ledger, store, account, people, crypto, now, random, media)
     private val upkeep = Upkeep(ledger, account, crypto, server, now, random)
     private val receiver = Receiver(ledger, store, account, people, contents, crypto, server, now, random)
 
@@ -65,7 +70,6 @@ class Engine(
     private var introBits = 18
     private val sender = Sender(ledger, store, account, people, contents, crypto, server, now, random) { introBits }
 
-    private val wake = Channel<Unit>(Channel.CONFLATED)
     private val again = Channel<Unit>(Channel.CONFLATED)
 
     /** Something for [Upkeep] that should not wait for the next hour. */
@@ -94,7 +98,10 @@ class Engine(
         else -> null
     }
 
-    private fun pointers(@Suppress("UNUSED_PARAMETER") list: List<Incoming>): List<org.quietly.client.db.Attachment> = emptyList()
+    init {
+        store.purgeHidden().forEach(vault::delete)
+        media.tidy()
+    }
 
     // ---- the connection ----
 
@@ -142,6 +149,9 @@ class Engine(
                 inbox.send(null)
                 launch { receive(inbox, acks, drained) }
                 launch { send() }
+                media.tryAgain(null)
+                launch { repeat(up, media::upload) }
+                launch { repeat(down, media::download) }
                 launch {
                     // Old keys may still be needed by what waits on the server.
                     drained.await()
@@ -188,9 +198,15 @@ class Engine(
         val ask = receiver.refresh.toList()
         receiver.refresh.clear()
         for (u in ask) if (u == me) checkMyself() else if (now() - (people.find(u)?.lookedUp ?: 0) > MINUTE) sender.lookUp(u)
-        contents.files.toList().also { contents.files.clear() }.forEach(deleteFile)
+        contents.files.toList().also { contents.files.clear() }.forEach(vault::delete)
         contents.news.toList().also { contents.news.clear() }.forEach { _news.tryEmit(it) }
+        ring()
+    }
+
+    private fun ring() {
         wake.trySend(Unit)
+        up.trySend(Unit)
+        down.trySend(Unit)
     }
 
     private suspend fun checkMyself() {
@@ -204,10 +220,13 @@ class Engine(
         _trouble.value = trouble()
     }
 
-    private suspend fun send() {
+    private suspend fun send(): Nothing = repeat(wake, sender::work)
+
+    /** Works until nothing is due, then waits for the next time or for [bell]. */
+    private suspend fun repeat(bell: Channel<Unit>, work: suspend () -> Long?): Nothing {
         while (true) {
-            val next = sender.work()
-            withTimeoutOrNull(((next ?: Long.MAX_VALUE) - now()).coerceIn(1, HOUR)) { wake.receive() }
+            val next = work()
+            withTimeoutOrNull(((next ?: Long.MAX_VALUE) - now()).coerceIn(1, HOUR)) { bell.receive() }
         }
     }
 
@@ -220,6 +239,7 @@ class Engine(
             checkMyself()
             receiver.retryParked()
             receiver.showHeld()
+            media.expire()
             afterReceiving()
             withTimeoutOrNull(HOUR) { soon.receive() }
         }
@@ -248,7 +268,7 @@ class Engine(
             contents.oweAll(chat)
             ledger.check(chat, null, now())
         }
-        wake.trySend(Unit)
+        ring()
     }
 
     fun setBlocked(chat: String, blocked: Boolean) {
@@ -264,7 +284,7 @@ class Engine(
                 ledger.check(chat, null, now())
             }
         }
-        wake.trySend(Unit)
+        ring()
         if (blocked) soon.trySend(Unit)
     }
 
@@ -276,7 +296,7 @@ class Engine(
             store.deleteContact(chat)
             names
         }
-        files.forEach(deleteFile)
+        files.forEach(vault::delete)
     }
 
     /** After a contact's account key changed: writing goes on with the new one. */
@@ -288,7 +308,7 @@ class Engine(
             ledger.check(chat, null, now())
         }
         store.changed(chat)
-        wake.trySend(Unit)
+        ring()
     }
 
     fun setVerified(chat: String, verified: Boolean) {
@@ -300,7 +320,7 @@ class Engine(
                 ledger.check(chat, null, now())
             }
         }
-        wake.trySend(Unit)
+        ring()
     }
 
     private fun myFingerprint() = crypto.fingerprint(Encoding.uuidToBytes(me), account.aik!!)
@@ -334,9 +354,49 @@ class Engine(
             ledger.addContent(chat, Kind.TEXT, id, body.toString(), t, t, message = row)
             row
         }
-        wake.trySend(Unit)
+        ring()
         return row
     }
+
+    /** Photos are ready to be seen by others: this encrypts what it gets. Blocks until everything is on the disk. */
+    fun send(chat: String, parcels: List<Parcel>, caption: String?, replyTo: Long? = null): Long {
+        require(parcels.size in 1..Media.MAX && parcels.all { it.size in 1..Media.MAX_SIZE }) { "too many files, or one is too large" }
+        require(caption == null || textFits(caption)) { "the text is too long" }
+        val id = newId(crypto)
+        val made = ArrayList<Attachment>()
+        try {
+            for ((i, p) in parcels.withIndex()) made += media.lockAway(p, i)
+            val reply = replyTo(chat, replyTo)
+            val text = caption?.takeIf { it.isNotBlank() }
+            val body = buildJsonObject {
+                text?.let { put("b", it) }
+                reply?.let { ref("re", it.ref, it.quote) }
+            }
+            val row = db.transaction {
+                val t = now()
+                val row = store.add(chat, MessageRef(me, id), MessageKind.MEDIA, text, t, 0, MessageStatus.SENDING, reply, made)!!
+                ledger.addContent(chat, Kind.MEDIA, id, body.toString(), t, t, message = row, ready = false)
+                row
+            }
+            ring()
+            return row
+        } catch (e: Throwable) {
+            made.forEach { vault.delete(it.file!!) }
+            throw e
+        }
+    }
+
+    /** Gets photos and files that did not come by themselves. */
+    fun download(message: Long) {
+        val m = store.message(message) ?: return
+        if (m.outgoing || m.unconfirmed || store.contact(m.chat)?.state != ContactState.ACCEPTED) return
+        media.fetch(message)
+        store.changed(m.chat)
+        ring()
+    }
+
+    /** The content of a photo or file, piece by piece. What was taken is complete only if this returns true. */
+    fun open(a: Attachment, take: (ByteArray) -> Unit): Boolean = media.unlock(a, take)
 
     fun react(message: Long, emoji: String?) {
         val m = store.message(message)?.takeIf { !it.deleted } ?: return
@@ -347,7 +407,7 @@ class Engine(
         db.transaction {
             if (store.react(m.id, me, emoji, now())) ledger.addContent(m.chat, Kind.REACT, newId(crypto), body.toString(), now(), now())
         }
-        wake.trySend(Unit)
+        ring()
     }
 
     /** Within a day and ten times at most, which is what the other side accepts. */
@@ -366,7 +426,7 @@ class Engine(
             }
             ledger.addContent(m.chat, Kind.EDIT, newId(crypto), body.toString(), now(), now())
         }
-        wake.trySend(Unit)
+        ring()
         return true
     }
 
@@ -376,23 +436,25 @@ class Engine(
         val files = db.transaction {
             val known = db.query("SELECT 1 FROM deliveries d JOIN contents c ON c.id = d.content WHERE c.message = ?", m.id) { true }.isNotEmpty()
             db.execute("DELETE FROM contents WHERE message = ?", m.id)
+            media.trash(m.id)
             val files = store.erase(m.id)
             if (known || m.status >= MessageStatus.SENT) {
                 ledger.addContent(m.chat, Kind.DEL, newId(crypto), buildJsonObject { ref("to", m.ref) }.toString(), now(), now())
             }
             files
         }
-        files.forEach(deleteFile)
-        wake.trySend(Unit)
+        files.forEach(vault::delete)
+        ring()
     }
 
     /** Takes back a message that did not leave yet. */
     fun cancel(message: Long) {
         val files = db.transaction {
             db.execute("DELETE FROM contents WHERE message = ?", message)
+            media.trash(message)
             store.remove(message)
         }
-        files.forEach(deleteFile)
+        files.forEach(vault::delete)
     }
 
     fun retry(message: Long) {
@@ -406,9 +468,10 @@ class Engine(
                 message,
             )
             people.set(m.chat, "gone", false)
+            media.tryAgain(message)
             ledger.check(m.chat, null, now())
         }
-        wake.trySend(Unit)
+        ring()
     }
 
     /** The contact's account key changed after it was verified, and nothing is sent until the user accepts it. */

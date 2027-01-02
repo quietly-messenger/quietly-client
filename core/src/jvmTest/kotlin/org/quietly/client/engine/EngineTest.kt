@@ -530,7 +530,8 @@ class EngineTest {
         a.at(300 * DAY)
         a.waitFor("the warning") { a.engine.clockWrong.value }
         Thread.sleep(500)
-        assertEquals(seen, a.count("seen"))
+        // A receipt can still arrive and add one; a clean-up 300 days ahead would leave none.
+        assertTrue(a.count("seen") >= seen)
         a.at(0)
         a.waitFor("no warning") { !a.engine.clockWrong.value && a.engine.connection.value == Connection.ONLINE }
         a.engine.send(b.engine.me, "ще тут")

@@ -395,7 +395,7 @@ class RealCoreTest {
             b.waitFor("the lock") { b.core.stage.value == Stage.Locked }
             val chat = assertIs<Answer.Ok<String>>(a.core.startChat(assertIs<Answer.Ok<org.quietly.app.core.FoundUser>>(a.core.findUser(b.name)).value)).value
             a.talk(chat).send("привіт", null)
-            b.waitFor("the notification") { b.device.notified.get() == 1 }
+            b.waitFor("the notification", 50) { b.device.notified.get() == 1 }
 
             // Back to the own connection.
             assertEquals(PinAnswer.OK, b.core.lock.unlock(Person.PIN))

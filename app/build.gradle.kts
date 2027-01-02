@@ -77,6 +77,8 @@ android {
         // As the phone sees it, for example http://localhost:8080 after "adb reverse tcp:8080 tcp:8080".
         System.getenv("QUIETLY_PHONE_SERVER")?.let { testInstrumentationRunnerArguments["server"] = it }
     }
+    // The Kotlin plugin takes sources and resources from src/androidDebug, and leaves out the manifest.
+    sourceSets["debug"].manifest.srcFile("src/androidDebug/AndroidManifest.xml")
     sourceSets["main"].jniLibs.srcDir(rootProject.layout.projectDirectory.dir("native/build/android"))
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

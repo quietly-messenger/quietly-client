@@ -197,7 +197,7 @@ object Screens {
 
     private fun Shot.linking(digits: Boolean) {
         kept<NewDevice>("state").value =
-            if (digits) NewDevice.Digits("482913", "denys_p") else NewDevice.Code(demoLinkQr)
+            if (digits) NewDevice.Digits("482913", "denys_p") else NewDevice.Code(demoLinkQr, "")
     }
 
     private fun Shot.typeWrong() {

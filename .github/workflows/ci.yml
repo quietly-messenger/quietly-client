@@ -22,7 +22,7 @@ jobs:
           go-version: "1.26.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Test core and build the CLI and desktop app
-        run: ./gradlew --no-daemon :core:jvmTest :dev-http:test :cli:installDist :app:desktopTest :app:createDistributable
+        run: ./gradlew --no-daemon :core:jvmTest :ui:jvmTest :demo:desktopTest :dev-http:test :cli:installDist :app:desktopTest :app:createDistributable
       - name: Check that the desktop package has no development code
         run: tools/ci/check-release.sh desktop
   android:
@@ -38,7 +38,7 @@ jobs:
           go-version: "1.26.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build the debug and release APKs
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug :app:assembleRelease
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug :app:assembleRelease :demo:assembleDebug
       - name: Check that the release APK refuses plain HTTP
         run: tools/ci/check-release.sh android
   device:

@@ -11,8 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.platform.SystemFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.FontMgr
+import org.jetbrains.skia.FontStyle
 import org.quietly.app.core.Pick
 import java.awt.Desktop
 import java.awt.FileDialog
@@ -100,3 +105,10 @@ actual fun Modifier.fileDrop(onHover: (Boolean) -> Unit, onDrop: (List<Pick>) ->
 
 @Composable
 actual fun PrivateKeyboard(content: @Composable () -> Unit) = content()
+
+@OptIn(ExperimentalTextApi::class)
+internal actual val emojiFont: FontFamily? = System.getProperty("os.name").lowercase().let { os ->
+    val name = if (os.startsWith("mac")) "Apple Color Emoji" else if (os.startsWith("win")) "Segoe UI Emoji" else "Noto Color Emoji"
+    // Without that font Compose would fail; then the system decides as for every other letter.
+    if (FontMgr.default.matchFamilyStyle(name, FontStyle.NORMAL) == null) null else FontFamily(SystemFont(name))
+}

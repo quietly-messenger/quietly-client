@@ -451,7 +451,7 @@ fun PhraseScreen(ui: AppUi, page: Page) {
         PhraseStep.DURESS_REPEAT -> s.phraseDuressRepeat to ""
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        if (start || route.first) Box(Modifier.height(LocalBars.current.top)) else Bar("", ui::back)
+        if (start) Box(Modifier.height(LocalBars.current.top)) else Bar("", if (route.first) null else ({ ui.back() }))
         SecretForm(
             title, s.passphrase, field, error.value != null, !busy.value, mark = start, center = start,
             button = if (start) s.openQuietly else s.next, onDone = ::accept, shown = suggested.value,

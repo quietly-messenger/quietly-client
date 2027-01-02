@@ -54,7 +54,7 @@ private fun Solo(bar: String, ui: AppUi, content: @Composable ColumnScope.() -> 
     Bar(bar, ui::back)
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
         Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth().padding(bottom = LocalBars.current.bottom + 16.dp), content = content)
+            Column(Modifier.heightIn(min = this@BoxWithConstraints.maxHeight).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth().padding(bottom = LocalBars.current.bottom + 16.dp), content = content)
         }
     }
 }
@@ -72,7 +72,7 @@ fun WelcomeScreen(ui: AppUi) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Q.c.bg)) {
         Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(
-                Modifier.weight(1f).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth()
+                Modifier.heightIn(min = this@BoxWithConstraints.maxHeight).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth()
                     .padding(start = 20.dp, end = 20.dp, top = bars.top + 24.dp, bottom = bars.bottom + 20.dp),
                 Arrangement.spacedBy(14.dp),
             ) {
@@ -378,9 +378,9 @@ fun KeepScreen(ui: AppUi, page: Page) {
         }
         Line()
         SettingRow(Icons.Mobile, s.oldPhone(route.offer.oldPhone), if (route.here) s.replacedByComputer else s.replacedByThis)
-        Form(Modifier.weight(1f), top = 12.dp) {
-            Para(s.numberOnDevice)
-            Grow()
+        Form(top = 12.dp, bottom = 14.dp) { Para(s.numberOnDevice) }
+        Grow()
+        Form(top = 0.dp) {
             Button(s.keepCount(kept.value.size), { ui.restore(route.here, kept.value) }, look = ButtonLook.PRIMARY)
         }
     }

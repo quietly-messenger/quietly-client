@@ -162,3 +162,5 @@ fun PhoneApp(ui: AppUi, now: Long? = null) {
     val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
     QuietlyApp(ui, Bars(top, bottom), gesture, now)
 }
+
+internal actual val emojiFont: androidx.compose.ui.text.font.FontFamily? = null

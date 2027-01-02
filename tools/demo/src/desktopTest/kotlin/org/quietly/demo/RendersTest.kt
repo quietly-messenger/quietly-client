@@ -76,6 +76,9 @@ class Shot(val phone: Boolean, val english: Boolean, val dark: Boolean, width: I
         settle(3)
     }
 
+    /** Waits for the answer of the made-up server, also on a busy machine. */
+    fun answered() = settle(150)
+
     fun settle(frames: Int = 10) = repeat(frames) {
         queue.drain()
         Snapshot.sendApplyNotifications()
@@ -167,7 +170,7 @@ object Screens {
 
     private val both: Map<String, Shot.() -> Unit> = mapOf(
         "requests" to { open(Route.Requests) },
-        "add-found" to { open(Route.Add("roman_h")); Thread.sleep(700) },
+        "add-found" to { open(Route.Add("roman_h")); answered() },
         "settings" to { open(Route.Settings) },
         "security" to { open(*security) },
         "duress" to { open(*security, Route.Duress) },
@@ -176,7 +179,7 @@ object Screens {
         "look" to { open(Route.Settings, Route.Appearance) },
         "welcome" to { solo(Route.Welcome) },
         "account" to { solo(Route.Account()) },
-        "account-invite" to { solo(Route.Account()); server("family.example"); Thread.sleep(700) },
+        "account-invite" to { solo(Route.Account()); server("family.example"); answered() },
         "have" to { solo(Route.Have) },
         "deskstart" to { solo(Route.WaitForLink); linking(false) },
         "deskstart-digits" to { solo(Route.WaitForLink); linking(true) },
@@ -221,7 +224,7 @@ object Screens {
         "profile-olena" to { open(chat("olena"), Route.Profile("olena")) },
         "verify-olena" to { open(chat("olena"), Route.Verify("olena")) },
         "add" to { open(Route.Add()) },
-        "add-missing" to { open(Route.Add("nobody_here")); Thread.sleep(700) },
+        "add-missing" to { open(Route.Add("nobody_here")); answered() },
         "myqr" to { open(Route.MyQr) },
         "lock-text" to { core.security.value = core.security.value.copy(pinKind = PinKind.TEXT); locked() },
         "lock-wait" to { locked(LockState(wrong = 4, waitUntil = elapsedMs() + 29_900)) },
@@ -256,14 +259,14 @@ object Screens {
         "restore-no-user" to { restore("denis_p", DemoCore.RECOVERY, true) },
         "keep-one" to { solo(Route.Keep(false, DemoCore.offer(false))); kept<Set<Int>>("kept").value = setOf(2) },
         "account-link" to { solo(Route.Account(link = Invite("family.example", DemoCore.INVITE))); field("name", "denys_p") },
-        "account-bad" to { solo(Route.Account()); server("family.example"); Thread.sleep(700); settle(); field("code", DemoCore.INVITE.replace("EJ0C", "EJ0D")) },
+        "account-bad" to { solo(Route.Account()); server("family.example"); answered(); field("code", DemoCore.INVITE.replace("EJ0C", "EJ0D")) },
         "account-old" to {
-            solo(Route.Account()); server("family.example"); Thread.sleep(700); settle(); field("code", DemoCore.INVITE_OLD)
+            solo(Route.Account()); server("family.example"); answered(); field("code", DemoCore.INVITE_OLD)
             kept<String?>("rejected").value = DemoCore.INVITE_OLD
         },
-        "account-closed" to { solo(Route.Account()); server("closed.example"); Thread.sleep(700) },
+        "account-closed" to { solo(Route.Account()); server("closed.example"); answered() },
         "account-taken" to { solo(Route.Account()); field("name", "olena_k"); kept<String?>("taken").value = "olena_k" },
-        "account-no-server" to { solo(Route.Account()); server("nope.example"); Thread.sleep(700) },
+        "account-no-server" to { solo(Route.Account()); server("nope.example"); answered() },
         "devices-two" to { core.linkComputer(); open(Route.Settings, Route.Devices) },
         "devices-remove" to { core.linkComputer(); open(Route.Settings, Route.Devices); ui.ask(ui.strings.removeDeviceAsk("openSUSE"), ui.strings.removeDeviceText, ui.strings.removeDevice) {} },
         "link" to { open(Route.Settings, Route.Devices, Route.LinkDevice) },
@@ -319,8 +322,8 @@ object Screens {
         "restore-here" to { solo(Route.Restore(here = true)) },
         "phrase" to { solo(phrase(PhraseStep.START)) },
         "phrase-after-five" to { solo(phrase(PhraseStep.AFTER_FIVE)) },
-        "phrase-new" to { open(*security, phrase(PhraseStep.NEW)) },
-        "phrase-repeat" to { open(*security, phrase(PhraseStep.REPEAT)) },
+        "phrase-new" to { solo(phrase(PhraseStep.NEW, first = true)) },
+        "phrase-repeat" to { solo(phrase(PhraseStep.REPEAT, first = true)) },
         "phrase-duress" to { open(*security, phrase(PhraseStep.DURESS_NEW)) },
         "list-joined" to { emptyHome(Arrived.LINKED) },
         "pin-new" to { solo(pin(PinStep.NEW, first = true)) },
@@ -328,7 +331,7 @@ object Screens {
 }
 
 class RendersTest {
-    /** Draws every screen once. With -Prenders=folder the pictures are kept, to be laid next to the mockups. */
+    /** Draws every screen once. With -Prenders=folder it is done in both themes and languages and the pictures are kept, to be laid next to the mockups. */
     @Test
     fun everyScreenDraws() {
         val out = System.getProperty("renders")?.let(::File) ?: File("build/renders")
@@ -337,7 +340,7 @@ class RendersTest {
         val small = listOf("chat-olena", "lock", "pin-new", "duress", "code-show", "link-digits")
         var n = 0
         fun draw(folder: String, name: String, phone: Boolean, w: Int, h: Int, scale: TextScale, run: Shot.() -> Unit, variants: List<Pair<String, String>>) {
-            if (only != null && only.none { it == name || it == "$folder/$name" }) return
+            if (only != null && only.none { it == name || it == folder || it == "$folder/$name" }) return
             for ((theme, lang) in variants) {
                 val shot = Shot(phone, lang == "en", theme == "dark", w, h, scale)
                 try {
@@ -349,7 +352,8 @@ class RendersTest {
                 n++
             }
         }
-        val all = listOf("light" to "uk", "dark" to "uk", "light" to "en")
+        val kept = System.getProperty("renders") != null
+        val all = listOf("light" to "uk", "dark" to "uk", "light" to "en").let { if (kept) it else it.take(1) }
         for ((name, run) in Screens.onPhone) draw("phone", name, true, 412, 892, TextScale.DEFAULT, run, all)
         for ((name, run) in Screens.onComputer) draw("desktop", name, false, 1240, 744, TextScale.DEFAULT, run, all)
         for (name in large) draw("phone200", name, true, 412, 892, TextScale.LARGEST, Screens.onPhone.getValue(name), all.take(1))

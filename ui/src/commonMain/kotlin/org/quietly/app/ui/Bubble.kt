@@ -132,7 +132,7 @@ fun Bubble(core: AppCore, chat: ChatItem, m: MessageItem, maxWidth: Dp, first: B
             m.unreadable == Unreadable.NOT_DECRYPTED -> ({ BodyText(AnnotatedString(s.couldNotDecrypt), metaColor, it) })
             m.unreadable == Unreadable.NEWER_VERSION -> ({ BodyText(AnnotatedString(s.newerVersionNeeded), metaColor, it) })
             text != null && big -> ({
-                BasicText(text, style = Q.t.body.copy(fontSize = Q.t.body.fontSize * 2.4f, lineHeight = 1.15.em), onTextLayout = it)
+                BasicText(AnnotatedString(text).withEmojiFont(), style = Q.t.body.copy(fontSize = Q.t.body.fontSize * 2.4f, lineHeight = 1.15.em), onTextLayout = it)
             })
             text != null -> ({ BodyText(linked(text, query, actions.link), c.ink, it, if (long) 14 else Int.MAX_VALUE) })
             else -> null
@@ -150,7 +150,7 @@ fun Bubble(core: AppCore, chat: ChatItem, m: MessageItem, maxWidth: Dp, first: B
 
 @Composable
 private fun BodyText(text: AnnotatedString, color: Color, onLayout: (TextLayoutResult) -> Unit, lines: Int = Int.MAX_VALUE) =
-    BasicText(text, style = Q.t.body.merge(color = color), onTextLayout = onLayout, maxLines = lines)
+    BasicText(text.withEmojiFont(), style = Q.t.body.merge(color = color), onTextLayout = onLayout, maxLines = lines)
 
 /** Links lose their "https://" on screen. The whole address is shown before it opens. */
 @Composable

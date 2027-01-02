@@ -15,7 +15,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+
+/**
+ * Inter draws a plain heart or arrow for characters that are also emoji. A phone picks the coloured one by itself, a
+ * computer has to be told which font to take.
+ */
+internal expect val emojiFont: FontFamily?
+
+/** Gives characters that ask for their emoji form to [emojiFont]. */
+internal fun AnnotatedString.withEmojiFont(): AnnotatedString {
+    val font = emojiFont
+    if (font == null || '\uFE0F' !in text) return this
+    return buildAnnotatedString {
+        append(this@withEmojiFont)
+        var at = text.indexOf('\uFE0F')
+        while (at > 0) {
+            addStyle(SpanStyle(fontFamily = font), at - 1, at + 1)
+            at = text.indexOf('\uFE0F', at + 1)
+        }
+    }
+}
 
 object Emoji {
     val quick = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
@@ -77,7 +101,7 @@ object Emoji {
     }
 
     private fun isFlag(p: Int) = p in 0x1F1E6..0x1F1FF
-    private fun isPicture(p: Int) = p in 0x1F300..0x1FAFF || p in 0x2600..0x27BF || p in 0x2B00..0x2BFF || p in 0x2190..0x21FF || p in 0x2300..0x23FF || p == 0x1F004 || p == 0x1F0CF
+    private fun isPicture(p: Int) = p in 0x1F170..0x1F1E5 || p in 0x1F200..0x1F2FF || p in 0x1F300..0x1FAFF || p in 0x2600..0x27BF || p in 0x2B00..0x2BFF || p in 0x2190..0x21FF || p in 0x2300..0x23FF || p == 0x1F004 || p == 0x1F0CF
 }
 
 /** The whole set in a sheet. */

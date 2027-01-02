@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -236,6 +237,7 @@ fun DuressScreen(ui: AppUi) {
             Para(s.duressHidden)
             if (phone) Para(s.duressWaits)
             if (phone && st.fingerprint) Para(strong(s.duressFingerprintBold to true, s.duressFingerprint to false))
+            Spacer(Modifier.height(1.dp))
             if (st.duress) {
                 Button(s.change, ui::setDuress)
                 Button(s.turnOff, {

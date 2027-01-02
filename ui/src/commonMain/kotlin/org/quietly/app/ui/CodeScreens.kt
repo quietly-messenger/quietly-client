@@ -45,7 +45,7 @@ import org.quietly.app.core.Stage
 fun SoloForm(top: Dp = 8.dp, gap: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
     Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(
-            Modifier.weight(1f).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth()
+            Modifier.heightIn(min = this@BoxWithConstraints.maxHeight).widthIn(max = if (LocalWide.current) 440.dp else 2000.dp).fillMaxWidth()
                 .padding(start = 20.dp, end = 20.dp, top = top, bottom = LocalBars.current.bottom + 40.dp),
             Arrangement.spacedBy(gap),
             content = content,

@@ -87,7 +87,7 @@ fun Txt(
     color: Color = Q.c.ink,
     align: TextAlign = TextAlign.Unspecified,
     lines: Int = Int.MAX_VALUE,
-) = BasicText(text, modifier, style.merge(color = color, textAlign = align), overflow = TextOverflow.Ellipsis, maxLines = lines)
+) = BasicText(text.withEmojiFont(), modifier, style.merge(color = color, textAlign = align), overflow = TextOverflow.Ellipsis, maxLines = lines)
 
 /** Text with parts in semibold and the ink colour. */
 @Composable

@@ -36,6 +36,10 @@ core/     Kotlin Multiplatform library (JVM and Android targets)
 cli/      `quietly` command-line client (JVM)
 dev-http/ allows http://localhost in development builds of the desktop app
 app/      Compose Multiplatform UI: desktop (JVM) and Android
+ui/       every screen of the new app and the interface behind them; no keys, no network, no storage
+tools/
+  demo/        the new screens on made-up data, for Android and desktop
+  phone-check/ one-time check of what a phone's Keystore can do
 native/   scripts that build libquietly_crypto from quietly-crypto
 ```
 
@@ -61,6 +65,14 @@ Android SDK (platform 36) and NDK.
 ./gradlew :app:run               # desktop app
 ./gradlew :app:packageDeb        # or packageRpm / packageDmg / packageMsi on the matching OS
 ./gradlew :app:assembleDebug     # Android APK (needs ANDROID_HOME or local.properties sdk.dir)
+```
+
+The screens of version 2 can be tried without a server:
+
+```bash
+./gradlew :demo:run              # desktop; passphrase "demo demo demo", PIN 111222, 999000 erases
+./gradlew :demo:assembleDebug    # Android APK in tools/demo/build/outputs/apk/debug
+./gradlew :demo:desktopTest --tests '*Renders*' -Prenders=/some/folder   # a picture of every screen
 ```
 
 `native/build-crypto.sh` clones quietly-crypto at the pinned commit into `native/src` and builds it.

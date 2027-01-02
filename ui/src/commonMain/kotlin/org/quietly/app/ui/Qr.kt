@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,14 +15,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.quietly.app.core.QrMatrix
 
 /** Always dark on white, because a camera has to read it. */
 @Composable
 fun Qr(code: QrMatrix?, modifier: Modifier = Modifier) = Box(
-    modifier.widthIn(max = 232.dp).fillMaxWidth(.7f).background(Color.White, RoundedCornerShape(24.dp))
-        .border(1.dp, Q.c.line, RoundedCornerShape(24.dp)).padding(17.dp).aspectRatio(1f),
+    modifier.layout { measurable, limits ->
+        val side = minOf(limits.maxWidth * 7 / 10, 232.dp.roundToPx())
+        val placed = measurable.measure(Constraints.fixed(side, side))
+        layout(side, side) { placed.place(0, 0) }
+    }.background(Color.White, RoundedCornerShape(24.dp))
+        .border(1.dp, Q.c.line, RoundedCornerShape(24.dp)).padding(17.dp),
     Alignment.Center,
 ) {
     if (code == null) {

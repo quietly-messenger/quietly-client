@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -25,7 +26,7 @@ fun DevicesScreen(ui: AppUi) {
     val now = LocalNow.current
     val main = devices.firstOrNull { it.thisOne }?.main == true
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.devices, ui::back)
+        Bar(s.devices, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             for (d in devices.sortedByDescending { it.main }) {
                 val name = when {
@@ -40,6 +41,7 @@ fun DevicesScreen(ui: AppUi) {
                     onClick = if (main && !d.thisOne) ({ ui.askRemove(d, name) }) else null,
                 )
             }
+            if (!ui.core.linking) return@Scroll
             Line()
             if (main) {
                 Form {
@@ -73,14 +75,22 @@ sealed interface Linking {
 fun LinkDeviceScreen(ui: AppUi, page: Page) {
     val s = Q.s
     val state = page.keep("state") { mutableStateOf<Linking>(Linking.Scanning) }
-    fun scan() {
+    val typed = page.keep("typed") { TextFieldState() }
+    fun take(text: String) {
+        if (state.value != Linking.Scanning) return
+        state.value = Linking.Working
         ui.scope.launch {
-            val text = ui.host.scanQr(ui.strings.linkDevice) ?: return@launch
             when (val a = ui.core.linkScanned(text)) {
                 is Answer.Ok -> state.value = Linking.Compare(a.value)
-                is Answer.No -> ui.say(ui.explain(a.why))
+                is Answer.No -> {
+                    state.value = Linking.Scanning
+                    ui.say(ui.explain(a.why))
+                }
             }
         }
+    }
+    fun scan() {
+        if (ui.host.canScan) ui.scope.launch { ui.host.scanQr(ui.strings.linkDevice)?.let(::take) }
     }
     if (LocalMotion.current) LaunchedEffect(Unit) { if (state.value == Linking.Scanning) scan() }
     fun answer(same: Boolean) {
@@ -93,9 +103,15 @@ fun LinkDeviceScreen(ui: AppUi, page: Page) {
         }
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(if (state.value == Linking.Refused) "" else s.linkDevice, ui::back)
+        Bar(if (state.value == Linking.Refused) "" else s.linkDevice, ui::backInList)
         when (val st = state.value) {
-            Linking.Scanning -> SoloForm {
+            Linking.Scanning -> if (!ui.host.canScan) SoloForm {
+                Para(s.linkPasteText)
+                Field(s.linkCode, typed, focus = rememberFocus(), onDone = { take(typed.text.toString()) })
+                Para(s.linkOnlyInFront)
+                Grow()
+                Button(s.next, { take(typed.text.toString()) }, look = ButtonLook.PRIMARY, enabled = typed.text.isNotBlank())
+            } else SoloForm {
                 Para(s.linkScanText)
                 Grow()
                 Button(s.scanCode, ::scan, look = ButtonLook.PRIMARY, icon = Icons.QrCodeScanner)

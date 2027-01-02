@@ -2,9 +2,9 @@ package org.quietly.client.api
 
 /**
  * A validated home-server origin: `https://host[:port]` with no path, query or
- * credentials. The §5.1 signature covers the request path exactly as sent, so a
- * path prefix or a rewriting proxy would break every signed request; plain HTTP
- * would expose request metadata and delivery tokens (§1 requires TLS 1.3).
+ * credentials. A request signature covers the path exactly as sent, so a path
+ * prefix or a rewriting proxy would break every signed request; plain HTTP would
+ * expose request metadata and delivery tokens (§1 requires TLS 1.3).
  *
  * Plain `http://` is accepted only for a host that the caller's [AddressRule] allows. Release
  * builds only have [HttpsOnly].
@@ -12,6 +12,9 @@ package org.quietly.client.api
 class ServerUrl private constructor(val scheme: String, val host: String, val port: Int?) {
     val origin: String get() = "$scheme://${hostForUrl()}${port?.let { ":$it" } ?: ""}"
     val wsOrigin: String get() = "${if (scheme == "https") "wss" else "ws"}://${hostForUrl()}${port?.let { ":$it" } ?: ""}"
+
+    /** HOST of PROTOCOL.md §14.1: the port only if it is not 443, whatever the scheme. */
+    val signedHost: String get() = hostForUrl() + (port ?: if (scheme == "http") 80 else 443).let { if (it == 443) "" else ":$it" }
 
     private fun hostForUrl() = if (host.contains(':')) "[$host]" else host
 

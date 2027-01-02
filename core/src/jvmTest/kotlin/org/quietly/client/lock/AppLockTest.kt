@@ -1,6 +1,6 @@
 package org.quietly.client.lock
 
-import org.quietly.client.crypto.JnaQuietlyCrypto
+import org.quietly.client.crypto.JnaLibrary
 import org.quietly.client.db.DatabaseException
 import org.quietly.client.db.JdbcDatabase
 import org.quietly.client.db.Schema
@@ -76,7 +76,7 @@ class AppLockTest {
         }
     }
 
-    private val crypto = JnaQuietlyCrypto.load()
+    private val crypto = JnaLibrary.load()
     private val root: Path = Files.createTempDirectory("quietly-lock")
     private val folder = root.resolve("data")
     private val keys = Keys()

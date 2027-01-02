@@ -22,7 +22,7 @@ interface SqlDatabase : AutoCloseable {
      */
     fun <T> transaction(block: () -> T): T
 
-    /** Moves the write-ahead log into the database and empties it, so that deleted text does not stay there. */
+    /** Moves the write-ahead log into the database and empties it, so that deleted text does not stay there. Waits for the end of a transaction. */
     fun checkpoint()
 }
 

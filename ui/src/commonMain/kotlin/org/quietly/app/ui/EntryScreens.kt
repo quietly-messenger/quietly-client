@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -217,6 +218,17 @@ fun AccountScreen(ui: AppUi, page: Page) {
     }
 }
 
+/** The keys cannot be read. Perhaps the file comes back, so nothing is deleted by itself. */
+@Composable
+fun DamagedScreen(ui: AppUi) {
+    val s = Q.s
+    Box(Modifier.fillMaxSize().background(Q.c.bg), Alignment.Center) {
+        EmptyState(s.damagedTitle, s.damagedText, head = { Mark(64.dp) }) {
+            Button(s.eraseAll, { ui.ask(s.eraseAllAsk, s.eraseAllText, s.eraseAll) { ui.core.eraseDevice() } }, Modifier, ButtonLook.DANGER)
+        }
+    }
+}
+
 private const val INVITE_LENGTH = 28
 private const val RECOVERY_LENGTH = 34
 
@@ -225,8 +237,10 @@ fun HaveScreen(ui: AppUi) {
     val s = Q.s
     Solo(s.haveAccount, ui) {
         Form(bottom = 6.dp) { Para(s.haveAccountText) }
-        SettingRow(Icons.QrCode2, if (ui.host.phone) s.linkToOther else s.linkToPhone, s.linkToPhoneHint, onClick = { ui.push(Route.WaitForLink) })
-        Line()
+        if (ui.core.linking) {
+            SettingRow(Icons.QrCode2, if (ui.host.phone) s.linkToOther else s.linkToPhone, s.linkToPhoneHint, onClick = { ui.push(Route.WaitForLink) })
+            Line()
+        }
         SettingRow(Icons.Key, s.enterCode, s.enterCodeHint, onClick = { ui.push(Route.Restore()) })
     }
 }
@@ -312,7 +326,35 @@ fun LostScreen(ui: AppUi, page: Page) {
             if (route.offer.linked.isEmpty()) ui.restore(route.here, emptySet()) else ui.push(Route.Keep(route.here, route.offer))
         })
         Line()
-        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = { ui.restoreWithNewKeys(route.here) })
+        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = { ui.push(Route.NewerCode(if (route.here) ResetFrom.LINKED else ResetFrom.NEW_DEVICE)) })
+    }
+}
+
+/** A server that was set back takes a replaced code again, and then new keys would lock every friend out of the account. */
+@Composable
+fun NewerCodeScreen(ui: AppUi, from: ResetFrom) {
+    val s = Q.s
+    val security by ui.core.security.collectAsState()
+    val since = security.codeSinceMs?.takeIf { from == ResetFrom.SETTINGS }
+    Solo("", ui) {
+        Form(bottom = 6.dp) {
+            Title(s.newerCodeTitle)
+            if (since != null) Para(strong(s.newerCodeHere + " " to false, s.date(momentOf(since), withYear = true) to true, ". " + s.newerCodeText to false)) else Para(s.newerCodeTyped)
+        }
+        SettingRow(Icons.Check, s.newerCodeNo, s.newerCodeNoText, tall = true, onClick = {
+            if (from == ResetFrom.SETTINGS) ui.ask(s.replaceAsk, s.replaceText, s.replace) { ui.replaceCode() } else ui.restoreWithNewKeys(from == ResetFrom.LINKED)
+        })
+        Line()
+        SettingRow(Icons.Key, s.newerCodeYes, s.newerCodeYesText, tall = true, onClick = {
+            if (from == ResetFrom.SETTINGS) {
+                ui.back()
+                ui.say(s.newerCodeStop)
+            } else {
+                // Back to where the code is typed.
+                ui.stack.removeAll { it.route is Route.NewerCode || it.route is Route.Lost }
+                ui.say(s.newerCodeType)
+            }
+        })
     }
 }
 
@@ -393,8 +435,27 @@ fun WaitForLinkScreen(ui: AppUi, page: Page) {
     val state = page.keep("state") { mutableStateOf<NewDevice>(NewDevice.Preparing) }
     val answered = page.keep("answered") { mutableStateOf(false) }
     val round = page.keep("round") { mutableStateOf(0) }
+    val address = page.keep("address") { TextFieldState(ui.core.entry.defaultServer) }
+    val asks = page.keep("asks") { mutableStateOf(ui.core.entry.defaultServer.isEmpty()) }
+    if (asks.value) {
+        Solo(s.linkServer, ui) {
+            val ready = address.text.isNotBlank()
+            fun go() {
+                if (!ready) return
+                state.value = NewDevice.Preparing
+                round.value++
+                asks.value = false
+            }
+            Form {
+                Para(s.linkServerText)
+                Field(s.server, address, focus = rememberFocus(), onDone = ::go)
+                Button(s.next, ::go, look = ButtonLook.PRIMARY, enabled = ready)
+            }
+        }
+        return
+    }
     LaunchedEffect(round.value) {
-        ui.core.entry.waitForLink().collect {
+        ui.core.entry.waitForLink(address.text.toString()).collect {
             state.value = it
             if (it is NewDevice.Linked) ui.setUpLock(null)
         }
@@ -429,11 +490,19 @@ fun WaitForLinkScreen(ui: AppUi, page: Page) {
                             Title(s.nothingLinked, center = true)
                             Para(ui.explain(st.why), center = true)
                             Button(s.retry, { state.value = NewDevice.Preparing; round.value++ }, look = ButtonLook.PRIMARY)
+                            Button(s.changeServer, { asks.value = true }, look = ButtonLook.GHOST)
                         }
                         else -> {
                             Qr((st as? NewDevice.Code)?.qr)
                             Title(s.scanWithPhone, center = true)
                             Para(s.scanWithPhoneText, center = true)
+                            (st as? NewDevice.Code)?.let { code ->
+                                Button(s.copyCode, {
+                                    ui.host.copy(code.text, secret = true)
+                                    ui.say(s.copied)
+                                }, look = ButtonLook.GHOST, icon = Icons.ContentCopy)
+                            }
+                            Button(s.changeServer, { asks.value = true }, look = ButtonLook.GHOST)
                         }
                     }
                 }

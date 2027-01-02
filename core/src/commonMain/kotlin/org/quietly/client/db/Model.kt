@@ -14,11 +14,17 @@ data class Contact(
     val muted: Boolean,
     val draft: String?,
     val addedAtMs: Long,
+    /** The account key changed after it was verified. Nothing is sent until the user decides. */
+    val stopped: Boolean = false,
+    /** The account does not exist any more. */
+    val gone: Boolean = false,
+    /** They accepted us: photos can be sent, too. */
+    val answered: Boolean = false,
 ) {
     val displayName: String get() = name ?: username
 }
 
-enum class MessageKind { TEXT, MEDIA, UNSUPPORTED, UNDECRYPTABLE, KEYS_CHANGED, KEYS_ACCEPTED, VERIFIED, DEVICE_ADDED }
+enum class MessageKind { TEXT, MEDIA, UNSUPPORTED, UNDECRYPTABLE, KEYS_CHANGED, KEYS_ACCEPTED, VERIFIED, DEVICE_ADDED, ACCEPTED }
 
 /** Order matters: a status only ever moves forward, apart from FAILED. */
 enum class MessageStatus { NONE, FAILED, SENDING, SENT, DELIVERED }
@@ -43,7 +49,11 @@ class Attachment(
     val digest: ByteArray? = null,
     val file: String? = null,
     val writeKey: ByteArray? = null,
-)
+    /** Encrypted bytes that are uploaded or downloaded so far. */
+    val moved: Long = 0,
+) {
+    fun at(position: Int) = Attachment(position, kind, state, size, mime, name, width, height, thumb, expiresAtMs, objectId, key, digest, file, writeKey, moved)
+}
 
 data class Reply(val ref: MessageRef, val quote: String)
 
@@ -61,6 +71,8 @@ data class Message(
     val status: MessageStatus,
     val editedAtMs: Long?,
     val deleted: Boolean,
+    /** The session was never confirmed, so somebody else may have written this. */
+    val unconfirmed: Boolean = false,
     val reactions: List<Reaction> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
 ) {

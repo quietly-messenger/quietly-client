@@ -49,6 +49,8 @@ data class MessageItem(
     val unreadable: Unreadable? = null,
     val note: Note? = null,
     val reactions: List<ReactionItem> = emptyList(),
+    /** Nobody has confirmed yet that this really came from them. */
+    val unconfirmed: Boolean = false,
 ) {
     val plain: Boolean get() = !deleted && unreadable == null && note == null
 }

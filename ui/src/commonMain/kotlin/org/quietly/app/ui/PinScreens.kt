@@ -153,6 +153,7 @@ private fun PinPage(ui: AppUi, page: Page, route: Route.Pin?) {
                 null, PinStep.CURRENT, PinStep.BEFORE_LINK -> when (if (step == null) lock.unlock(pin) else lock.confirmPin(pin)) {
                     PinAnswer.OK -> if (route != null) route.then(pin)
                     PinAnswer.WRONG -> state.fail(ui.strings.wrongPin)
+                    PinAnswer.FAILED -> state.fail(ui.strings.failed)
                     // For the other answers the page changes by itself: to the lock screen, the passphrase or the start.
                     PinAnswer.WAIT, PinAnswer.LOCKED, PinAnswer.ERASED -> state.digits = ""
                 }
@@ -193,13 +194,13 @@ private fun PinPage(ui: AppUi, page: Page, route: Route.Pin?) {
                 title, "PIN", state.field, error != null, wait == 0L && !state.busy, mark = step == null, center = step == null,
                 button = if (step == null) s.unlock else s.next, onDone = { accept(state.field.text.toString()) }, message = { message(step == null) },
             ) {
-                if (step == PinStep.NEW && phone) Button(s.digitsOnly, { state.kind = PinKind.DIGITS }, look = ButtonLook.GHOST, icon = Icons.Dialpad)
+                if (step == PinStep.NEW && phone && !security.duress) Button(s.digitsOnly, { state.kind = PinKind.DIGITS }, look = ButtonLook.GHOST, icon = Icons.Dialpad)
             }
         } else {
             val finger = step == null && tries.fingerprintNow && state.digits.isEmpty()
             Pad(ui, state, title, mark = step == null, enabled = wait == 0L && !state.busy, label = if (step == null) s.unlock else s.next, onOk = ::accept, message = { message(true) },
                 onFinger = if (finger) ({ ui.scope.launch { lock.unlockWithFingerprint() } }) else null) {
-                if (step == PinStep.NEW) {
+                if (step == PinStep.NEW && !security.duress) { // both PINs are typed in the same place
                     Button(s.pinWithLetters, {
                         state.digits = ""
                         state.error = null
@@ -423,7 +424,11 @@ fun PhraseScreen(ui: AppUi, page: Page) {
             busy.value = true
             error.value = null
             when (step) {
-                PhraseStep.START, PhraseStep.AFTER_FIVE -> if (lock.openWithPassphrase(phrase) == PinAnswer.WRONG) fail(ui.strings.phraseWrong)
+                PhraseStep.START, PhraseStep.AFTER_FIVE -> when (lock.openWithPassphrase(phrase)) {
+                    PinAnswer.WRONG -> fail(ui.strings.phraseWrong)
+                    PinAnswer.FAILED -> fail(ui.strings.failed)
+                    else -> Unit
+                }
                 PhraseStep.CURRENT -> if (lock.confirmPassphrase(phrase) == PinAnswer.OK) route.then(phrase) else fail(ui.strings.phraseWrong)
                 PhraseStep.NEW, PhraseStep.DURESS_NEW -> when {
                     phrase.length < 12 -> error.value = ui.strings.phraseShort(phrase.length)

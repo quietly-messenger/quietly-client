@@ -29,15 +29,20 @@ import java.awt.datatransfer.StringSelection
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import javax.imageio.ImageIO
 
 private val IMAGES = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
 
-/** Files over this size are not read. The protocol allows no larger ones. */
-private const val MAX_FILE = 100L * 1024 * 1024
-
-fun pickOf(file: File) = Pick(file.name, file.extension.lowercase() in IMAGES) { if (file.length() <= MAX_FILE) runCatching { file.readBytes() }.getOrNull() else null }
+fun pickOf(file: File) = Pick(file.name, file.extension.lowercase() in IMAGES) { take ->
+    try {
+        file.inputStream().use { it.pieces(take) }
+        true
+    } catch (e: IOException) {
+        false
+    }
+}
 
 /** Windows, clipboard and file dialogs of a computer. */
 open class DesktopHost(private val window: () -> Frame?) : Host {
@@ -68,7 +73,7 @@ open class DesktopHost(private val window: () -> Frame?) : Host {
         val clipboard = Toolkit.getDefaultToolkit().systemClipboard
         if (!clipboard.isDataFlavorAvailable(DataFlavor.imageFlavor)) return null
         val image = clipboard.getData(DataFlavor.imageFlavor) as Image
-        Pick("photo.png", true) { png(image) }
+        Pick("photo.png", true) { take -> png(image)?.let(take) != null }
     }.getOrNull()
 
     private fun png(image: Image): ByteArray? {

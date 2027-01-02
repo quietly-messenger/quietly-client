@@ -62,7 +62,7 @@ fun Composer(ui: AppUi, chat: ChatItem, state: ChatState) = Box(
         val find = state.find
         when {
             chat.request -> Hold(s.acceptAsk(chat.username), s.acceptText) {
-                Button(s.accept, { ui.scope.launch { ui.core.acceptRequest(chat.id) } }, look = ButtonLook.PRIMARY)
+                Button(s.accept, { ui.scope.launch { ui.accept(chat.id) } }, look = ButtonLook.PRIMARY)
                 Button(s.delete, { ui.scope.launch { ui.core.deleteChat(chat.id); ui.leaveChat(chat.id) } }, Modifier.weight(1f))
                 Button(s.block, { ui.scope.launch { ui.core.setBlocked(chat.id, true); ui.leaveChat(chat.id) } }, Modifier.weight(1f))
             }

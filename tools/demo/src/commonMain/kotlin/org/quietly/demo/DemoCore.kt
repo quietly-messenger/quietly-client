@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ import org.quietly.app.core.SearchKind
 import org.quietly.app.core.SearchResult
 import org.quietly.app.core.SecurityState
 import org.quietly.app.core.Stage
+import org.quietly.app.core.Trouble
 import org.quietly.app.core.Unreadable
 import org.quietly.demo.resources.Res
 
@@ -61,11 +63,15 @@ expect fun elapsedMs(): Long
 class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, english: Boolean, private val fast: Boolean = false) : AppCore {
     override val stage = MutableStateFlow<Stage>(Stage.Starting)
     override val network = MutableStateFlow(Network.ONLINE)
-    override val security = MutableStateFlow(SecurityState())
+    override val security = MutableStateFlow(SecurityState(codeSinceMs = DEMO_NOW - 31 * DAY))
     override val chats = MutableStateFlow<List<ChatItem>?>(null)
     override val devices = MutableStateFlow<List<DeviceItem>>(emptyList())
     override val linkedNotice = MutableStateFlow<DeviceItem?>(null)
     override val push = MutableStateFlow(false)
+    override val trouble = MutableStateFlow<Trouble?>(null)
+    override val failures = MutableSharedFlow<Problem>()
+    override val linking = true
+    override val plainHttp = MutableStateFlow(false)
 
     var people = demoChats()
     var me = Me("denys_p", "quietly.example", mainDevice = phone)
@@ -151,7 +157,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
     override suspend fun saveFile(file: FileItem) = true
 
     override suspend fun prepare(pick: Pick): Prepared? {
-        val bytes = pick.read() ?: return null
+        val bytes = pick.read(100L * 1024 * 1024) ?: return null
         val image = if (pick.image) runCatching { bytes.decodeToImageBitmap() }.getOrNull() else null
         val size = if (own.isEmpty() && fast) 9_400_000 else bytes.size.toLong()
         return Prepared(pick.name, image, if (image != null) minOf(size, 900_000) else null, size, image == null || asFile, pick)
@@ -374,7 +380,9 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         return SafetyNumber(digits.split(' '), demoQr)
     }
 
-    override suspend fun setVerified(chatId: String, verified: Boolean) = update(chatId) {
+    override suspend fun verify(chatId: String, number: SafetyNumber): Boolean = true.also { setVerified(chatId, true) }
+    override suspend fun clearVerification(chatId: String) = setVerified(chatId, false)
+    private fun setVerified(chatId: String, verified: Boolean) = update(chatId) {
         this.verified = verified
         if (verified) {
             stopped = false
@@ -409,7 +417,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
     }
 
     override fun recoveryLater() {
-        security.value = security.value.copy(codeSaved = false)
+        security.value = security.value.copy(codeSaved = false, codeSinceMs = DEMO_NOW)
     }
 
     override suspend fun resetIdentity(): Answer<Unit> {
@@ -451,6 +459,8 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         return Answer.Ok(Unit)
     }
 
+    override suspend fun eraseDevice() = erase()
+
     override fun setPush(on: Boolean) {
         push.value = on
     }
@@ -459,7 +469,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         people = mutableListOf()
         talks.clear()
         publish()
-        security.value = SecurityState()
+        security.value = SecurityState(codeSinceMs = DEMO_NOW)
         linkedNotice.value = null
         devices.value = listOf(mainPhone(phone))
         pin = PIN
@@ -646,9 +656,9 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
             return Answer.Ok(Unit)
         }
 
-        override fun waitForLink(): Flow<NewDevice> = flow {
+        override fun waitForLink(server: String): Flow<NewDevice> = flow {
             digits.value = null
-            emit(NewDevice.Code(demoLinkQr))
+            emit(NewDevice.Code(demoLinkQr, "demo"))
             pause(4_000)
             emit(NewDevice.Digits("482913", "denys_p"))
             digits.collect { same ->

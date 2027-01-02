@@ -62,7 +62,8 @@ class Shot(val phone: Boolean, val english: Boolean, val dark: Boolean, width: I
         override suspend fun pick(source: PickSource) = emptyList<Pick>()
         override suspend fun scanQr(title: String): String? = null
     }
-    val ui = AppUi(core, host, Look(if (dark) ThemeChoice.DARK else ThemeChoice.LIGHT, scale, english), scope)
+    private val look = Look(if (dark) ThemeChoice.DARK else ThemeChoice.LIGHT, scale, english)
+    val ui = AppUi(core, host, look, scope, fresh = look)
     private val bars = if (phone) Bars(40.dp, 20.dp) else Bars()
     private val scene = ImageComposeScene(width, height, Density(1f), queue) {
         CompositionLocalProvider(LocalMotion provides false) { Box { QuietlyApp(ui, bars, now = DEMO_NOW) } }
@@ -142,7 +143,10 @@ object Screens {
         settle(3)
     }
 
-    private fun Shot.picks(vararg names: String) = names.map { n -> Pick("$n.webp", true) { runBlocking { Res.readBytes("files/$n.webp") } } }
+    private fun Shot.picks(vararg names: String) = names.map { n -> Pick("$n.webp", true) { take ->
+        take(runBlocking { Res.readBytes("files/$n.webp") })
+        true
+    } }
 
     private fun Shot.preview(asFile: Boolean = false) {
         core.asFile = asFile
@@ -184,6 +188,7 @@ object Screens {
         "deskstart" to { solo(Route.WaitForLink); linking(false) },
         "deskstart-digits" to { solo(Route.WaitForLink); linking(true) },
         "lost" to { solo(Route.Lost(!phone, DemoCore.offer(!phone))) },
+        "newer-code" to { solo(Route.NewerCode(if (phone) ResetFrom.NEW_DEVICE else ResetFrom.LINKED)) },
         "keep" to { solo(Route.Keep(!phone, DemoCore.offer(!phone))) },
         "code-show" to { solo(Route.Code(CodeStep.SHOW)) },
         "lock" to { locked() },
@@ -193,7 +198,7 @@ object Screens {
 
     private fun Shot.linking(digits: Boolean) {
         kept<NewDevice>("state").value =
-            if (digits) NewDevice.Digits("482913", "denys_p") else NewDevice.Code(demoLinkQr)
+            if (digits) NewDevice.Digits("482913", "denys_p") else NewDevice.Code(demoLinkQr, "")
     }
 
     private fun Shot.typeWrong() {
@@ -250,6 +255,7 @@ object Screens {
         },
         "code-fresh" to { runBlocking { core.resetIdentity() }; solo(Route.Code(CodeStep.FRESH)) },
         "recover" to { open(*security, Route.Recovery) },
+        "recover-newer" to { open(*security, Route.Recovery, Route.NewerCode(ResetFrom.SETTINGS)) },
         "recover-replace" to { open(*security, Route.Recovery); ui.ask(ui.strings.replaceAsk, ui.strings.replaceText, ui.strings.replace) {} },
         "restore" to { solo(Route.Restore()) },
         "restore-full" to { restore("denys_p", DemoCore.RECOVERY, false) },

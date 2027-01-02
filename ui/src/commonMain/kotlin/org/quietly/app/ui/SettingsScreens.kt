@@ -27,7 +27,7 @@ import org.quietly.app.core.Stage
 
 @Composable
 private fun Page(title: String, ui: AppUi, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-    Bar(title, ui::back)
+    Bar(title, ui::backInList)
     Scroll(Modifier.weight(1f).fillMaxWidth(), content = content)
 }
 
@@ -100,7 +100,21 @@ fun NotificationsScreen(ui: AppUi) {
         if (ui.host.phone) {
             SettingRow(Icons.Notifications, s.sound, s.soundHint, onClick = ui.host::openNotificationSettings) { Ico(Icons.OpenInNew, 20.dp, Q.c.ink2) }
             SettingRow(Icons.Dns, s.delivery, if (push) "UnifiedPush" else s.ownConnectionLong, onClick = { ui.chooseDelivery(push) })
+            if (!push && ui.host.restricted) SettingRow(Icons.Warning, s.batteryRow, s.batteryHint, onClick = { ui.askUnrestricted() }) { Ico(Icons.OpenInNew, 20.dp, Q.c.ink2) }
         }
+    }
+}
+
+/** Says why before the system asks. */
+fun AppUi.askUnrestricted() = sheet {
+    SheetTitle(strings.batteryTitle)
+    SheetText(strings.batteryText)
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp)) {
+        Button(strings.allow, {
+            closeOverlay()
+            host.askUnrestricted()
+        }, look = ButtonLook.PRIMARY)
+        Button(strings.later, { closeOverlay() }, look = ButtonLook.PLAIN)
     }
 }
 
@@ -144,6 +158,7 @@ fun SecurityScreen(ui: AppUi) {
     val st by ui.core.security.collectAsState()
     val lock = ui.core.lock
     val phone = ui.host.phone
+    val main = isMain(ui)
     Page(s.security, ui) {
         SectionLabel(s.unlocking)
         if (!phone) SettingRow(Icons.Password, s.changePassphrase, s.changePassphraseHint, onClick = ui::changePassphrase)
@@ -162,7 +177,9 @@ fun SecurityScreen(ui: AppUi) {
                 if (st.countedInHardware) s.countHardware else s.countSoftware,
                 Modifier.padding(start = 60.dp, end = 20.dp, top = 4.dp, bottom = 8.dp), Q.t.small.copy(lineHeight = HINT_LINE), Q.c.ink2,
             )
-            SectionLabel(s.ifPhoneLost)
+        }
+        if (main) {
+            SectionLabel(if (phone) s.ifPhoneLost else s.ifComputerLost)
             SettingRow(Icons.Key, s.recoveryCode, if (st.codeSaved) s.recoveryCodeHint else s.notWrittenYet, hintBad = !st.codeSaved, onClick = ui::viewRecoveryCode)
         }
         SectionLabel(s.ifForced)
@@ -220,9 +237,17 @@ private fun AppUi.setDuress() = push(
     },
 )
 
+/** The account was made or restored here, so this device has the recovery code. */
+@Composable
+private fun isMain(ui: AppUi): Boolean {
+    val stage by ui.core.stage.collectAsState()
+    return (stage as? Stage.Open)?.me?.mainDevice == true
+}
+
 @Composable
 fun DuressScreen(ui: AppUi) {
     val s = Q.s
+    val main = isMain(ui)
     val st by ui.core.security.collectAsState()
     val phone = ui.host.phone
     Page(s.duressPin, ui) {
@@ -231,8 +256,8 @@ fun DuressScreen(ui: AppUi) {
             Column {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Q.c.line))
                 Loss(Icons.Delete, s.duressErased, s.duressErasedText)
-                if (phone) Loss(Icons.Key, s.duressCode, s.duressCodeText)
-                Loss(Icons.Devices, s.duressStays, if (phone) s.duressStaysPhone else s.duressStaysDesktop)
+                if (main) Loss(Icons.Key, s.duressCode, s.duressCodeText)
+                Loss(Icons.Devices, s.duressStays, if (phone) s.duressStaysPhone else if (main) s.duressStaysMain else s.duressStaysDesktop)
             }
             Para(s.duressHidden)
             if (phone) Para(s.duressWaits)

@@ -49,6 +49,11 @@ kotlin {
                 implementation(libs.sqlite.jdbc)
             }
         }
+        jvmTest.dependencies {
+            // Android's engine, so that the tests with a server find what it does in another way.
+            implementation(libs.ktor.client.okhttp)
+            implementation("com.squareup.okhttp3:okhttp") { version { strictly(libs.versions.okhttp.get()) } }
+        }
         androidMain {
             kotlin.srcDir("src/jvmCommon/kotlin")
             dependencies {
@@ -93,6 +98,9 @@ val buildCryptoNative by tasks.registering(Exec::class) {
 }
 
 tasks.named<Test>("jvmTest") {
+    // Most of the time they wait for a server, and no class shares anything with another one.
+    maxParallelForks = 3
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     dependsOn(buildCryptoNative)
     systemProperty("jna.library.path", nativeDir.dir("build").asFile.absolutePath)
 }

@@ -47,14 +47,3 @@ object Encoding {
         return sb.toString()
     }
 }
-
-/** Constant-time comparison of two byte arrays of possibly different length. */
-fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
-    if (a.size != b.size) return false
-    var diff = 0
-    for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
-    return diff == 0
-}
-
-/** Best-effort wipe of secret material held in a JVM/Kotlin array. */
-fun ByteArray.wipe() = fill(0)

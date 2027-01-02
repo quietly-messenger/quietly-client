@@ -6,6 +6,6 @@ import kotlin.test.assertEquals
 class QuietlyTest {
     @Test
     fun protocolVersionMatchesSpec() {
-        assertEquals("quietly/1", Quietly.PROTOCOL_VERSION)
+        assertEquals("quietly/2", Quietly.PROTOCOL_VERSION)
     }
 }

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -107,13 +108,26 @@ private fun Preview(ui: AppUi, chat: ChatItem, picks: List<Pick>, state: ChatSta
         ready = true
         if (items.isEmpty()) {
             ui.closeOverlay()
-            ui.say(ui.strings.failed)
+            ui.say(ui.strings.fileRefused)
+        } else if (items.size < picks.size) {
+            ui.say(ui.strings.fileRefused)
         }
     }
     val close = {
         ui.core.discard(items.toList())
         ui.closeOverlay()
     }
+    var sent by remember { mutableStateOf(false) }
+    val send = {
+        if (ready && items.isNotEmpty() && !sent) {
+            sent = true
+            val reply = state.reply?.id
+            state.reply = null
+            ui.closeOverlay()
+            ui.scope.launch { state.conversation.sendPrepared(items.toList(), caption.text.toString().trim(), reply) }
+        }
+    }
+    val focus = if (ui.host.phone) null else rememberFocus() // on a phone the keyboard would cover the photo
     val item = items.getOrNull(at)
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(
@@ -165,13 +179,17 @@ private fun Preview(ui: AppUi, chat: ChatItem, picks: List<Pick>, state: ChatSta
             }
         }
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = LocalBars.current.bottom + 8.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Q.c.s1)) { TextArea(caption, s.caption, Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp)) }
-            RoundButton(Icons.ArrowUpward, s.send, true, ready && items.isNotEmpty()) {
-                val reply = state.reply?.id
-                state.reply = null
-                ui.closeOverlay()
-                ui.scope.launch { state.conversation.sendPrepared(items.toList(), caption.text.toString().trim(), reply) }
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Q.c.s1)) {
+                TextArea(
+                    caption, s.caption,
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp).then(if (focus != null) Modifier.focusRequester(focus) else Modifier).onPreviewKeyEvent { e ->
+                        val go = focus != null && e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter) && !e.isShiftPressed
+                        if (go) send()
+                        go
+                    },
+                )
             }
+            RoundButton(Icons.ArrowUpward, s.send, true, ready && items.isNotEmpty(), onClick = send)
         }
     }
 }
@@ -192,10 +210,19 @@ private fun Thumbs(count: Int, at: Int, picture: @Composable (Int) -> ImageBitma
 
 // ---- looking ----
 
+/** Files that install or run something when they are opened. */
+private val RUNNABLE = setOf(
+    "apk", "apks", "xapk", "aab", "jar", "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk", "reg", "sh", "run", "bin",
+    "deb", "rpm", "appimage", "flatpakref", "desktop", "py", "pl", "command", "app", "dmg", "pkg", "html", "htm", "svg", "docm", "xlsm", "pptm",
+)
+
 fun AppUi.openFile(chat: ChatItem, m: MessageItem, file: FileItem, state: ChatState) {
     scope.launch {
         when (file.state) {
-            PhotoState.READY -> if (!core.openFile(file)) say(strings.failed)
+            PhotoState.READY -> {
+                val open = suspend { if (!core.openFile(file)) say(strings.failed) }
+                if (file.name.substringAfterLast('.', "").lowercase() in RUNNABLE) ask(strings.runsCode, "${file.name}\n\n${strings.runsCodeText}", strings.openLink, run = open) else open()
+            }
             PhotoState.ON_SERVER -> state.conversation.download(m.id)
             PhotoState.EXPIRED -> say(strings.expired)
             PhotoState.LOADING -> Unit

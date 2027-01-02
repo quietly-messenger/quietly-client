@@ -134,7 +134,7 @@ fun Bubble(core: AppCore, chat: ChatItem, m: MessageItem, maxWidth: Dp, first: B
             text != null && big -> ({
                 BasicText(AnnotatedString(text).withEmojiFont(), style = Q.t.body.copy(fontSize = Q.t.body.fontSize * 2.4f, lineHeight = 1.15.em), onTextLayout = it)
             })
-            text != null -> ({ BodyText(linked(text, query, actions.link), c.ink, it, if (long) 14 else Int.MAX_VALUE) })
+            text != null -> ({ BodyText(linked(text, query, actions.link.takeIf { !chat.request && !m.unconfirmed }), c.ink, it, if (long) 14 else Int.MAX_VALUE) })
             else -> null
         },
         big = big,
@@ -152,11 +152,11 @@ fun Bubble(core: AppCore, chat: ChatItem, m: MessageItem, maxWidth: Dp, first: B
 private fun BodyText(text: AnnotatedString, color: Color, onLayout: (TextLayoutResult) -> Unit, lines: Int = Int.MAX_VALUE) =
     BasicText(text.withEmojiFont(), style = Q.t.body.merge(color = color), onTextLayout = onLayout, maxLines = lines)
 
-/** Links lose their "https://" on screen. The whole address is shown before it opens. */
+/** Links lose their "https://" on screen. The whole address is shown before it opens. Strangers' links stay text. */
 @Composable
-private fun linked(text: String, query: String, open: (String) -> Unit): AnnotatedString {
+private fun linked(text: String, query: String, open: ((String) -> Unit)?): AnnotatedString {
     val styles = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
-    if (!LINK.containsMatchIn(text)) return marked(text, query)
+    if (open == null || !LINK.containsMatchIn(text)) return marked(text, query)
     val parts = ArrayList<Pair<String, String?>>()
     var at = 0
     for (match in LINK.findAll(text)) {

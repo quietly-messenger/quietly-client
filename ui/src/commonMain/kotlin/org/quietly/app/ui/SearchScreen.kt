@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -130,8 +131,10 @@ fun SearchScreen(ui: AppUi, page: Page) {
         snapshotFlow { field.text.toString().trim() to kind.value }.collectLatest { (q, k) -> result.value = ui.core.search(q, k) }
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        val focus = rememberFocus(page.keep("fresh") { mutableStateOf(true) }.let { f -> f.value.also { f.value = false } })
-        SearchField(field, s.searchHint, s.back, { ui.back() }, focus, onClear = {
+        // Not when the user comes back from a result. Decided once, or the next frame would take the question back.
+        val fresh = remember { page.keep("fresh") { mutableStateOf(true) }.let { f -> f.value.also { f.value = false } } }
+        val focus = rememberFocus(fresh)
+        SearchField(field, s.searchHint, s.back, { ui.backInList() }, focus, onClear = {
             field.clearText()
             runCatching { focus.requestFocus() }
         })

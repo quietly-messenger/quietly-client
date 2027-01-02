@@ -23,6 +23,7 @@ enum class Pane { LIST, CHAT, SIDE, SOLO }
 
 sealed class Route(val pane: Pane) {
     data object Starting : Route(Pane.SOLO)
+    data object Damaged : Route(Pane.SOLO)
     data object Chats : Route(Pane.LIST)
     data object Requests : Route(Pane.LIST)
     data class Search(val query: String = "", val kind: SearchKind = SearchKind.ALL) : Route(Pane.LIST)
@@ -50,6 +51,8 @@ sealed class Route(val pane: Pane) {
     /** [here]: this linked computer becomes the main device. */
     data class Restore(val here: Boolean = false) : Route(Pane.SOLO)
     data class Lost(val here: Boolean, val offer: RestoreOffer) : Route(Pane.SOLO)
+    /** Before every reset: with a code that was replaced it would lock the account for good (PROTOCOL.md §3.6). */
+    data class NewerCode(val from: ResetFrom) : Route(Pane.SOLO)
     data class Keep(val here: Boolean, val offer: RestoreOffer) : Route(Pane.SOLO)
     data object WaitForLink : Route(Pane.SOLO)
     data class Making(val what: Work) : Route(Pane.SOLO)
@@ -75,6 +78,7 @@ sealed class Route(val pane: Pane) {
 
 enum class Work { REGISTER, CHECK_CODE, RESTORE, NEW_KEYS, LINK }
 enum class CodeStep { SHOW, FRESH, CHECK }
+enum class ResetFrom { NEW_DEVICE, LINKED, SETTINGS }
 enum class PinStep { NEW, REPEAT, CURRENT, BEFORE_LINK, DURESS_NEW, DURESS_REPEAT }
 enum class PhraseStep { START, AFTER_FIVE, NEW, REPEAT, CURRENT, DURESS_NEW, DURESS_REPEAT }
 
@@ -132,12 +136,24 @@ interface Host {
     suspend fun scanQr(title: String): String?
     val canScan: Boolean
     suspend fun fingerprint(): Boolean = false
+
+    /** Whether the system may stop the connection of this app in the background to save battery. */
+    val restricted: Boolean get() = false
+    fun askUnrestricted() {}
 }
 
 enum class PickSource { PHOTOS, CAMERA, FILE }
 
 @Stable
-class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineScope, private val first: Route? = null) {
+class AppUi(
+    val core: AppCore,
+    val host: Host,
+    look: Look,
+    val scope: CoroutineScope,
+    private val first: Route? = null,
+    /** How it looks on a new installation, and after everything was erased. */
+    private val fresh: Look = Look(),
+) {
     val stack = mutableStateListOf(Page(first ?: Route.Starting))
     var overlay by mutableStateOf<Overlay?>(null)
         private set
@@ -153,6 +169,12 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
 
     /** An invite that opened the app from a link. */
     var invite: Invite? = null
+
+    /** Also while the app is already open. Somebody with an account has no use for an invite. */
+    fun openInvite(i: Invite) {
+        if (top.route == Route.Welcome) push(Route.Account(link = i)) else if (core.stage.value !is Stage.Open) invite = i
+    }
+
     private var resume: List<Route> = emptyList()
     private var toastEnd: Job? = null
 
@@ -160,16 +182,19 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
     val chat: Page? get() = stack.lastOrNull { it.route is Route.Chat }
 
     fun start() = scope.launch {
+        launch { core.failures.collect { say(explain(it)) } }
         core.stage.collect { stage ->
             if (stage !is Stage.Open) rememberChat()
             when (stage) {
                 Stage.Starting -> reset(Route.Starting)
                 Stage.Welcome -> {
                     resume = emptyList()
+                    look = fresh
                     reset(Route.Welcome)
                 }
                 is Stage.NeedPassphrase -> reset(Route.Phrase(if (stage.afterWrongPins) PhraseStep.AFTER_FIVE else PhraseStep.START) {})
                 Stage.Locked -> reset(Route.Lock)
+                Stage.Damaged -> reset(Route.Damaged)
                 is Stage.Open -> {
                     val next = afterOpen
                     afterOpen = null
@@ -200,8 +225,10 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
     fun push(route: Route) {
         closeOverlay()
         if (route is Route.Chat) {
+            // A conversation is open in one place. An older page of it would not hear of new messages.
+            stack.removeAll { (it.route as? Route.Chat)?.id == route.id }
             if (wide) {
-                stack.removeAll { it.route.pane == Pane.CHAT || it.route.pane == Pane.SIDE }
+                stack.removeAll { it.route.pane == Pane.CHAT || it.route.pane == Pane.SIDE || it.route is Route.Add }
             } else if (route.at == null) {
                 // From "New chat" or the search, back leads to the list and not through the form again.
                 val i = stack.indexOfFirst { it.route is Route.Search || it.route is Route.Add || it.route == Route.Requests }
@@ -231,16 +258,33 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
 
     /** False if there is nothing to go back to, and the system may close the app. */
     val canGoBack: Boolean
-        get() = overlay != null || stack.size > 1 && !(top.route as? Route.Making != null) && !(wide && top.route is Route.Chat)
+        get() = overlay != null || previous() != null
+
+    /** The page that "back" closes. An open chat stays where it is next to the list. */
+    private fun previous(): Page? = when {
+        stack.size < 2 || top.route is Route.Making -> null
+        wide && top.route is Route.Chat -> stack.drop(1).lastOrNull { it.route.pane == Pane.LIST }
+        else -> top
+    }
 
     fun back(): Boolean {
         if (overlay != null) {
             closeOverlay()
             return true
         }
-        if (!canGoBack) return false
-        stack.removeAt(stack.size - 1)
+        stack.remove(previous() ?: return false)
         return true
+    }
+
+    /** The arrow above the list: with several panes it does not close what is open in another one. */
+    fun backInList() {
+        if (!wide) back() else stack.drop(1).lastOrNull { it.route.pane == Pane.LIST }?.let(stack::remove)
+    }
+
+    /** With a list next to the chat, nobody needs the page with the requests once it is empty. */
+    suspend fun accept(chat: String) {
+        core.acceptRequest(chat)
+        if (wide && core.chats.value.orEmpty().none { it.request && it.id != chat }) stack.removeAll { it.route == Route.Requests }
     }
 
     /** Leaves a page that may no longer be on top. */
@@ -292,8 +336,14 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
         Problem.VERSION -> strings.serverVersion
         Problem.NOT_SECURE -> strings.addressNotSecure
         Problem.CODE_REPLACED -> strings.codeReplaced
+        Problem.NO_PUSH_APP -> strings.noPushApp
+        Problem.CLOCK -> strings.clockWrong
         Problem.BAD_CODE -> strings.notQuietlyCode
-        Problem.EXPIRED, Problem.NOT_FOUND, Problem.CODE_OTHER_USER, Problem.OTHER -> strings.failed
+        Problem.EXPIRED -> strings.linkExpired
+        Problem.CODE_USED -> strings.linkUsed
+        Problem.OTHER_SERVER -> strings.linkOtherServer
+        Problem.TOO_MANY_DEVICES -> strings.tooManyDevices
+        Problem.NOT_FOUND, Problem.CODE_OTHER_USER, Problem.OTHER -> strings.failed
     }
 
     /** After an account exists on this device: a passphrase on a computer, then the PIN, then [next]. */
@@ -310,7 +360,7 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
     /** Leaves nothing to go back to. */
     fun fresh(route: Route) = reset(route)
 
-    private companion object {
+    companion object {
         val ukrainian = Strings(english = false)
         val english = Strings(english = true)
     }

@@ -13,17 +13,21 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -61,15 +65,23 @@ fun QuietlyApp(ui: AppUi, bars: Bars, gesture: BackGesture? = null, now: Long? =
                 val three = maxWidth >= Dimens.threePaneFrom
                 SideEffect { if (ui.wide != wide) ui.wide = wide }
                 CompositionLocalProvider(LocalBars provides bars, LocalWide provides wide, LocalNow provides minute) {
+                    val plain by ui.core.plainHttp.collectAsState()
                     Panes(ui, wide, three, gesture)
                     Overlays(ui)
                     ui.toast?.let { t ->
                         key(t) { ToastView(ui, t, Modifier.align(Alignment.BottomCenter)) }
                     }
+                    if (plain) TestBuild(Modifier.align(Alignment.TopCenter).padding(top = if (bars.top > 14.dp) bars.top - 14.dp else 0.dp))
                 }
             }
         }
     }
+}
+
+/** Only development builds can use plain HTTP, and then nobody should mistake them for the real app. */
+@Composable
+private fun TestBuild(modifier: Modifier) = Box(modifier.background(Color(0xFFB3261E), RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp)).padding(horizontal = 8.dp)) {
+    Txt(Q.s.testBuild, style = Q.t.time.copy(fontSize = 10.dp.fixedSp(), lineHeight = 14.dp.fixedSp()), color = Color.White, lines = 1)
 }
 
 @Composable
@@ -103,6 +115,7 @@ private fun Panes(ui: AppUi, wide: Boolean, three: Boolean, gesture: BackGesture
 @Composable
 private fun Screen(ui: AppUi, page: Page) = when (page.route) {
     Route.Starting -> Box(Modifier.fillMaxSize().background(Q.c.bg))
+    Route.Damaged -> DamagedScreen(ui)
     Route.Chats -> ChatsScreen(ui, page)
     Route.Requests -> RequestsScreen(ui, page)
     is Route.Search -> SearchScreen(ui, page)
@@ -124,6 +137,7 @@ private fun Screen(ui: AppUi, page: Page) = when (page.route) {
     Route.Have -> HaveScreen(ui)
     is Route.Restore -> RestoreScreen(ui, page)
     is Route.Lost -> LostScreen(ui, page)
+    is Route.NewerCode -> NewerCodeScreen(ui, (page.route as Route.NewerCode).from)
     is Route.Keep -> KeepScreen(ui, page)
     Route.WaitForLink -> WaitForLinkScreen(ui, page)
     is Route.Making -> MakingScreen(page)

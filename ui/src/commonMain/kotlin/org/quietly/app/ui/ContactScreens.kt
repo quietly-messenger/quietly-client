@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -101,7 +102,8 @@ fun VerifyScreen(ui: AppUi, page: Page) {
     val id = (page.route as Route.Verify).id
     val chats by ui.core.chats.collectAsState()
     val chat = chats?.firstOrNull { it.id == id }
-    val number by produceState<SafetyNumber?>(null, id, chat?.stopped) { value = ui.core.safetyNumber(id) }
+    var looks by remember { mutableIntStateOf(0) }
+    val number by produceState<SafetyNumber?>(null, id, chat?.stopped, looks) { value = ui.core.safetyNumber(id) }
     val s = Q.s
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
         Bar(s.safetyNumber, ui::back, close = LocalWide.current)
@@ -114,7 +116,7 @@ fun VerifyScreen(ui: AppUi, page: Page) {
                 val at = chat.verifiedAtMs
                 if (at != null && !chat.stopped) {
                     Txt(s.verifiedOn(momentOf(at)), style = Q.t.bodyStrong)
-                    Button(s.clearVerification, { ui.scope.launch { ui.core.setVerified(id, false) } })
+                    Button(s.clearVerification, { ui.scope.launch { ui.core.clearVerification(id) } })
                 } else {
                     fun done() {
                         ui.back()
@@ -127,6 +129,7 @@ fun VerifyScreen(ui: AppUi, page: Page) {
                                 when (ui.core.scanned(text, id)) {
                                     ScanResult.VERIFIED -> done()
                                     ScanResult.DIFFERENT -> ui.warn(s.keyChangedShort, s.codeDiffers)
+                                    ScanResult.OLD_CODE -> ui.warn(s.codeNotCurrent, s.codeNotCurrentText)
                                     ScanResult.NOT_OURS -> ui.say(s.notQuietlyCode)
                                     ScanResult.FAILED -> ui.say(s.failed)
                                 }
@@ -135,8 +138,11 @@ fun VerifyScreen(ui: AppUi, page: Page) {
                     }
                     Button(s.numbersMatch, {
                         ui.scope.launch {
-                            ui.core.setVerified(id, true)
-                            done()
+                            if (ui.core.verify(id, number ?: return@launch)) done()
+                            else {
+                                looks++ // The keys changed while this page was open.
+                                ui.warn(s.keyChangedShort, s.codeDiffers)
+                            }
                         }
                     }, look = if (ui.host.canScan) ButtonLook.PLAIN else ButtonLook.PRIMARY)
                 }
@@ -189,7 +195,7 @@ fun AddScreen(ui: AppUi, page: Page) {
         }
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.newChat, ui::back)
+        Bar(s.newChat, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             val f = found.value
             Form(bottom = 8.dp) {
@@ -240,6 +246,7 @@ private fun AppUi.scanFriend() {
                 home()
             }
             ScanResult.DIFFERENT -> warn(strings.keyChangedShort, strings.codeDiffers)
+            ScanResult.OLD_CODE -> warn(strings.codeNotCurrent, strings.codeNotCurrentText)
             ScanResult.NOT_OURS -> say(strings.notQuietlyCode)
             ScanResult.FAILED -> say(strings.failedNetwork)
         }
@@ -253,7 +260,7 @@ fun MyQrScreen(ui: AppUi) {
     val name = (stage as? Stage.Open)?.me?.username.orEmpty()
     val qr by produceState<QrMatrix?>(null) { value = ui.core.myQr() }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.myQr, ui::back)
+        Bar(s.myQr, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             Form(Modifier.fillMaxWidth(), center = true) {
                 Qr(qr)

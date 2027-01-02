@@ -530,6 +530,7 @@ private fun MessageRow(ui: AppUi, chat: ChatItem, state: ChatState, line: Line.M
                 if (!m.mine) tools()
             }
             if (m.reactions.isNotEmpty()) Reactions(m) { e -> scope.launch { state.conversation.react(m.id, e) } }
+            if (m.unconfirmed) Txt(s.unconfirmed, Modifier.padding(horizontal = 6.dp, vertical = 4.dp), Q.t.label, Q.c.error)
             if (m.mine && m.status == MessageStatus.FAILED) {
                 Row(
                     Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { scope.launch { state.conversation.retry(m.id) } }

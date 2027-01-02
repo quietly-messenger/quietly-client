@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The letter Q of the logo, inside the part of the icon that every launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1000" android:viewportHeight="1000">
+    <group android:translateX="-108" android:translateY="109">
+        <path android:fillColor="#FFC800" android:pathData="M465 160h221a88 88 0 0 1 88 88v237q0 13-4 25l-74-75V278a40 40 0 0 0-40-40H496a40 40 0 0 0-40 40v176a40 40 0 0 0 40 40h126l72 79H465a88 88 0 0 1-88-88V248a88 88 0 0 1 88-88zM600 447h85l154 155q3 3 3 7v6q0 6-6 6h-66q-5 0-9-4z" />
+    </group>
+</vector>

@@ -338,6 +338,8 @@ class Strings(val english: Boolean) {
     )
     val copyUsername = t("Копіювати нік", "Copy username")
     val usernameCopied = t("Нік скопійовано", "Username copied")
+    val codeNotCurrent = t("Код не підходить", "The code does not fit")
+    val codeNotCurrentText = t("Цей код старий або належить комусь іншому. Попроси показати код, який Quietly показує зараз.", "This code is old or belongs to somebody else. Ask for the code that Quietly shows now.")
     val notQuietlyCode = t("Це не код Quietly", "This is not a Quietly code")
 
     // ---- settings ----
@@ -380,6 +382,21 @@ class Strings(val english: Boolean) {
         "Працює завжди, бере трохи більше батареї й тримає тихе сповіщення",
         "Always works, uses a little more battery and keeps a silent notification",
     )
+    val noPushApp = t("На телефоні немає застосунку UnifiedPush", "There is no UnifiedPush app on this phone")
+    val waiting = t("Чекає на повідомлення", "Waiting for messages")
+    val connectionChannel = t("З’єднання", "Connection")
+    val messagesChannel = t("Повідомлення", "Messages")
+    val cameraRefused = t("Дозволь доступ до камери в налаштуваннях телефона", "Allow the camera in the phone’s settings")
+    val scanHint = t("Наведи камеру на QR-код", "Point the camera at the QR code")
+    val fingerTitle = t("Розблокувати Quietly", "Unlock Quietly")
+    val batteryTitle = t("Сповіщення без запізнень", "Notifications on time")
+    val batteryText = t(
+        "Android зупиняє з’єднання застосунків, щоб берегти батарею, і повідомлення можуть запізнюватись на години. Дозволь Quietly працювати у фоні без обмежень. Сповіщення й далі показують лише «Нове повідомлення».",
+        "Android stops the connections of apps to save battery, and messages can be hours late. Let Quietly run in the background without limits. Notifications still only ever show “New message”.",
+    )
+    val batteryRow = t("Android може затримувати сповіщення", "Android may delay notifications")
+    val batteryHint = t("Дозволити роботу у фоні без обмежень", "Allow running in the background without limits")
+    val allow = t("Дозволити", "Allow")
     val unifiedPushHint = t(
         "Найощадніше, потрібен окремий застосунок, наприклад ntfy",
         "Saves the most battery, needs a separate app such as ntfy",
@@ -441,6 +458,7 @@ class Strings(val english: Boolean) {
     )
     val countHardware = t("Спроби рахує захищений чип цього телефона.", "This phone’s secure chip counts the tries.")
     val ifPhoneLost = t("Якщо втратиш телефон", "If you lose the phone")
+    val ifComputerLost = t("Якщо втратиш комп’ютер", "If you lose the computer")
     val recoveryCode = t("Код відновлення", "Recovery code")
     val recoveryCodeHint = t("Поверне нік на новому телефоні", "Brings your username back on a new phone")
     val notWrittenYet = t("Ще не записано", "Not written down yet")
@@ -471,6 +489,10 @@ class Strings(val english: Boolean) {
     val duressCode = t("Нік поверне лише код відновлення", "Only the recovery code brings the username back")
     val duressCodeText = t("Без нього новий телефон до цього акаунта вже не під’єднати", "Without it no new phone can join this account")
     val duressStays = t("Залишиться деінде", "Stays elsewhere")
+    val duressStaysMain = t(
+        "Пристрої співрозмовників і копії диска, зроблені раніше: їх відкриє стара фраза",
+        "Other people’s devices and earlier copies of this disk, which the old passphrase still opens",
+    )
     val duressStaysDesktop = t(
         "Твій телефон, пристрої співрозмовників і копії диска, зроблені раніше: їх відкриє стара фраза",
         "Your phone, other people’s devices and earlier copies of this disk, which the old passphrase still opens",
@@ -585,6 +607,10 @@ class Strings(val english: Boolean) {
         "Запиши поруч нік і сервер, бо сам код акаунта не знайде:",
         "Write your username and server next to it, because the code alone cannot find the account:",
     )
+    val writeNextDate = t(
+        "Запиши поруч нік, сервер і дату, бо сам код акаунта не знайде:",
+        "Write your username, server and the date next to it, because the code alone cannot find the account:",
+    )
     val codeIsAccount = t(
         "З цим кодом будь-хто забере твій акаунт. Не фотографуй його й нікому не надсилай.",
         "Anyone with this code can take your account. Do not photograph it or send it to anyone.",
@@ -633,8 +659,8 @@ class Strings(val english: Boolean) {
     val codeReplaced = t("Цей код уже замінено новим. Пошукай новіший запис.", "This code was replaced by a newer one. Look for a more recent note.")
     val codeNotThisAccount = t("Цей код не від цього акаунта. Перевір, чи це той папірець.", "This code is not for this account. Check that it is the right paper.")
     fun codeNotThisUser(user: String) = t(
-        "Цей код не від ніка @$user. Перевір нік або візьми інший папірець.",
-        "This code is not for @$user. Check the username or find the right paper.",
+        "Цей код не від ніка @$user, або сервер повернувся до старого стану. Перевір нік. Старіший код не пробуй, краще відкрий Quietly на своєму іншому пристрої.",
+        "This code is not for @$user, or the server went back to an old state. Check the username. Do not try an older code. Use another device of yours if you have one.",
     )
     fun restoreNoUser(user: String) = t(
         "Ніка @$user немає на цьому сервері. Перевір нік і сервер.",
@@ -661,6 +687,29 @@ class Strings(val english: Boolean) {
     val lostNoText = t(
         "Загублено, зламано, стерто або лежить у тебе. Друзі побачать лише рядок про новий пристрій.",
         "Lost, broken, erased or still with you. Friends only see a line about a new device.",
+    )
+    val newerCodeTitle = t("Чи є в тебе новіший код?", "Do you have a newer code?")
+    val newerCodeHere = t("Код на цьому пристрої від", "The code on this device is from")
+    val newerCodeText = t(
+        "Глянь на дату біля коду на папері. Якщо замінити вже замінений код, друзі більше не приймуть твій акаунт.",
+        "Look at the date next to the code on paper. If a code is replaced a second time, friends will never accept your account again.",
+    )
+    val newerCodeTyped = t(
+        "Глянь на дати біля кодів на папері. Якщо замінити вже замінений код, друзі більше не приймуть твій акаунт.",
+        "Look at the dates next to the codes on paper. If a code is replaced a second time, friends will never accept your account again.",
+    )
+    val newerCodeNo = t("Ні, це останній", "No, this is the latest")
+    val newerCodeNoText = t("Створимо нові ключі й новий код.", "We make new keys and a new code.")
+    val newerCodeYes = t("Так, є новіший", "Yes, there is a newer one")
+    val newerCodeYesText = t("Тоді нові ключі не потрібні.", "Then no new keys are needed.")
+    val newerCodeStop = t(
+        "Код не замінено. Відкрий Quietly на пристрої, який показав новіший код.",
+        "The code was not replaced. Open Quietly on the device that showed you the newer code.",
+    )
+    val newerCodeType = t("Введи новіший код", "Enter the newer code")
+    val clockWrong = t(
+        "Годинник цього пристрою відстає або поспішає. Вистав точний час і спробуй ще раз.",
+        "The clock of this device is slow or fast. Set the right time and try again.",
     )
     val lostYes = t("Міг, або я не знаю", "Yes, or I am not sure")
     val lostYesText = t(
@@ -711,6 +760,19 @@ class Strings(val english: Boolean) {
         "На комп’ютері відкрий Quietly, вибери «Уже маю акаунт», потім «Прив’язати до телефона» і наведи камеру на код.",
         "Open Quietly on the computer, choose “I have an account”, then “Link to your phone”, and point the camera at the code.",
     )
+    val linkPasteText = t(
+        "На новому пристрої вибери «Уже маю акаунт», потім «Прив’язати», скопіюй код і встав його сюди.",
+        "On the new device choose “I have an account”, then “Link”, copy the code and paste it here.",
+    )
+    val linkCode = t("Код нового пристрою", "Code of the new device")
+    val copyCode = t("Скопіювати код", "Copy the code")
+    val linkServer = t("Твій сервер", "Your server")
+    val linkServerText = t("Сервер, на якому твій акаунт. Телефон показує адресу поруч із кодом відновлення.", "The server with your account. Your phone shows the address next to the recovery code.")
+    val changeServer = t("Інший сервер", "Another server")
+    val linkExpired = t("Час цього коду минув. Відкрий новий.", "This code has expired. Open a new one.")
+    val linkUsed = t("Цим кодом міг скористатися хтось інший. Нічого не прив’язано, відкрий новий код.", "Somebody else may have used this code. Nothing was linked, open a new code.")
+    val linkOtherServer = t("Цей код для іншого сервера.", "This code is for another server.")
+    val tooManyDevices = t("Більше пʼяти пристроїв не можна. Спершу відв’яжи зайвий.", "Five devices are the limit. Remove one first.")
     val computerLinked = t("Комп’ютер прив’язано", "Computer linked")
     fun removeDeviceAsk(name: String) = t("Відв’язати «$name»?", "Remove “$name”?")
     val removeDeviceText = t(
@@ -776,6 +838,42 @@ class Strings(val english: Boolean) {
     val waitingForPhoneText = t("Підтверди там, що цифри ті самі.", "Confirm there that the digits are the same.")
 
     // ---- when something goes wrong ----
+    val damagedTitle = t("Не вдається прочитати ключі", "The keys cannot be read")
+    val damagedText = t(
+        "Файл, що захищає твої дані, зник або пошкоджений. Quietly нічого не видаляє без твого дозволу. Якщо маєш код відновлення, можна почати заново й повернути нік, але не повідомлення.",
+        "The file that guards your data is missing or damaged. Quietly deletes nothing without asking. With the recovery code you can start again and get your username back, but not the messages.",
+    )
+    val eraseAll = t("Стерти й почати заново", "Erase and start again")
+    val eraseAllAsk = t("Стерти все на цьому пристрої?", "Erase everything on this device?")
+    val eraseAllText = t("Повідомлення, фото й ключі зникнуть назавжди.", "Messages, photos and keys will be gone for good.")
+    val troubleKeys = t(
+        "Хтось замінив ключі твого акаунта. Quietly нічого не надсилає. Якщо це не ти, віднови акаунт за кодом.",
+        "Somebody replaced the keys of your account. Quietly sends nothing. If it was not you, restore the account with your code.",
+    )
+    val troubleNeedsCode = t(
+        "Сервер повернувся до старого стану й не приймає твій акаунт. Повідомлення не надходять. Віднови акаунт за кодом.",
+        "The server went back to an old state and does not accept your account. No messages arrive. Restore the account with your code.",
+    )
+    val troubleRemoved = t(
+        "Цей пристрій від’єднано від акаунта. Старі повідомлення лишаються тут, нові не надходять.",
+        "This device was removed from the account. Old messages stay here, new ones do not arrive.",
+    )
+    val troubleClock = t(
+        "Годинник цього пристрою помиляється більш ніж на добу. Перевір дату й час у налаштуваннях.",
+        "The clock of this device is wrong by more than a day. Check the date and time in its settings.",
+    )
+    val troubleNotAccepted = t(
+        "Друзі не пишуть на твій новий основний пристрій: після відновлення лишився такий, який уже колись відв’язували. Відв’яжи на основному ті, що лишились.",
+        "Friends do not write to your new main device: one that had been removed before was kept when you restored. Remove the kept ones on the main device.",
+    )
+    val troubleGap = t(
+        "Поки тебе не було, скринька переповнилася, і частина повідомлень не дійшла. Попроси надіслати їх ще раз.",
+        "Your mailbox was full while you were away, and some messages did not arrive. Ask people to send them again.",
+    )
+    val unconfirmed = t("Відправника не підтверджено", "Sender not confirmed")
+    val fileRefused = t("Не вдалося додати файл. Можливо, він порожній або більший за 100 МБ.", "The file could not be added. It may be empty or larger than 100 MB.")
+    val runsCode = t("Цей файл може запустити програму", "This file can run a program")
+    val runsCodeText = t("Відкривай, лише якщо чекаєш на нього й довіряєш тому, хто надіслав.", "Open it only if you expect it and trust the person who sent it.")
     val failedNetwork = t("Сервер не відповідає. Спробуй ще раз трохи згодом.", "The server does not answer. Try again a little later.")
     val failedLimit = t("Забагато спроб. Зачекай кілька хвилин.", "Too many tries. Wait a few minutes.")
     val failed = t("Не вийшло. Спробуй ще раз.", "That did not work. Try again.")

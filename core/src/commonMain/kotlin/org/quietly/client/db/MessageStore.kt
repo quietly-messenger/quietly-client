@@ -118,6 +118,17 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     /** Everything from [from] to the newest message, oldest first. */
     fun since(chat: String, from: Long): List<Message> = load("WHERE m.chat = ? AND m.id >= ? ORDER BY m.id", chat, from)
 
+    /** The [limit] messages after [after], oldest first. */
+    fun next(chat: String, after: Long, limit: Int = PAGE): List<Message> = load("WHERE m.chat = ? AND m.id > ? ORDER BY m.id LIMIT ?", chat, after, limit)
+
+    /** Everything from [from] to [to], both included, oldest first. */
+    fun between(chat: String, from: Long, to: Long): List<Message> = load("WHERE m.chat = ? AND m.id BETWEEN ? AND ? ORDER BY m.id", chat, from, to)
+
+    /** The first message of the other person after [after]. */
+    fun firstUnread(chat: String, after: Long): Long? = db.query(
+        "SELECT min(id) FROM messages WHERE chat = ? AND sender = chat AND id > ? AND deleted = 0 AND kind <= ${MessageKind.UNDECRYPTABLE.ordinal}", chat, after,
+    ) { it.longOrNull(0) }.single()
+
     fun message(ref: MessageRef): Message? = load("WHERE m.sender = ? AND m.msg_id = ?", ref.sender, ref.id).firstOrNull()
 
     fun message(id: Long): Message? = messagesById(listOf(id)).firstOrNull()
@@ -136,6 +147,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         status: MessageStatus = MessageStatus.NONE,
         reply: Reply? = null,
         attachments: List<Attachment> = emptyList(),
+        seen: Boolean = true,
     ): Long? {
         val row = db.transaction {
             val id = db.insert(
@@ -148,8 +160,9 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
                 reply?.ref?.sender, reply?.ref?.id, reply?.quote, sentAtMs, serverAtMs, status.ordinal,
             )
             if (id == -1L) return@transaction null
+            db.execute("INSERT OR IGNORE INTO ids (sender, msg_id, at) VALUES (?, ?, ?)", ref.sender, ref.id, if (serverAtMs > 0) serverAtMs else sentAtMs)
             for (a in attachments) putAttachment(id, a)
-            if (ref.sender != chat && kind <= MessageKind.UNDECRYPTABLE) {
+            if (seen && ref.sender != chat && kind <= MessageKind.UNDECRYPTABLE) {
                 // Writing in a chat means having seen it.
                 db.execute("UPDATE contacts SET read_up_to = ? WHERE user_id = ?", id, chat)
             }
@@ -157,6 +170,17 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         }
         if (row != null) changed(chat)
         return row
+    }
+
+    /** Whether this message is or was here. Remembered for some time after it was deleted. */
+    fun known(ref: MessageRef): Boolean = db.query(
+        "SELECT 1 FROM ids WHERE sender = ? AND msg_id = ? UNION ALL SELECT 1 FROM messages WHERE sender = ? AND msg_id = ? LIMIT 1", ref.sender, ref.id, ref.sender, ref.id,
+    ) { true }.isNotEmpty()
+
+    /** As if it had never been here. Returns the files that the caller has to remove. */
+    fun forget(id: Long, ref: MessageRef): List<String> = db.transaction {
+        db.execute("DELETE FROM ids WHERE sender = ? AND msg_id = ?", ref.sender, ref.id)
+        filesOf("message = ?", id).also { db.execute("DELETE FROM messages WHERE id = ?", id) }
     }
 
     /** Moves the status forward. A late "sent" does not replace "delivered". */
@@ -225,8 +249,8 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     }
 
     /** Removes the content of hidden messages. Returns the files that the caller has to remove. */
-    fun purgeHidden(): List<String> {
-        val ids = db.query("SELECT id FROM messages WHERE deleted = $HIDDEN") { it.long(0) }
+    fun purgeHidden(only: Long? = null): List<String> {
+        val ids = db.query("SELECT id FROM messages WHERE deleted = $HIDDEN AND (? IS NULL OR id = ?)", only, only) { it.long(0) }
         if (ids.isEmpty()) return emptyList()
         return db.transaction {
             ids.flatMap { id ->
@@ -240,6 +264,9 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         }.also { db.checkpoint() }
     }
 
+    /** Messages that [purgeHidden] will remove. */
+    fun hidden(): List<MessageRef> = db.query("SELECT sender, msg_id FROM messages WHERE deleted = $HIDDEN") { MessageRef(it.text(0), it.text(1)) }
+
     /** Empties a chat on this device. Returns the files that the caller has to remove. */
     fun clearChat(chat: String): List<String> {
         val files = db.transaction {
@@ -249,6 +276,21 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         }
         db.checkpoint()
         changed(chat)
+        return files
+    }
+
+    fun filesOfChat(chat: String): List<String> = filesOf("message IN (SELECT id FROM messages WHERE chat = ?)", chat)
+
+    /** Removes a message that nobody else has seen, without a trace. Returns the files that the caller has to remove. */
+    fun remove(id: Long): List<String> {
+        val chat = chatOf(id)
+        val files = db.transaction {
+            val names = filesOf("message = ?", id)
+            db.execute("DELETE FROM messages WHERE id = ?", id)
+            names
+        }
+        db.checkpoint()
+        chat?.let(::changed)
         return files
     }
 
@@ -332,7 +374,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     private fun load(tail: String, vararg args: Any?): List<Message> = db.transaction {
         val plain = db.query(
             """
-            SELECT m.id, m.chat, m.sender, m.msg_id, m.kind, m.body, m.reply_sender, m.reply_id, m.reply_quote, m.sent_at, m.server_at, m.status, m.edited_at, m.deleted
+            SELECT m.id, m.chat, m.sender, m.msg_id, m.kind, m.body, m.reply_sender, m.reply_id, m.reply_quote, m.sent_at, m.server_at, m.status, m.edited_at, m.deleted, m.unconfirmed
             FROM messages m ${tail.replaceFirst("WHERE ", "WHERE m.deleted < $HIDDEN AND ")}
             """,
             *args,
@@ -342,7 +384,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
                 body = r.textOrNull(5),
                 reply = r.textOrNull(6)?.let { Reply(MessageRef(it, r.text(7)), r.textOrNull(8).orEmpty()) },
                 sentAtMs = r.long(9), serverAtMs = r.long(10), status = MessageStatus.entries[r.int(11)],
-                editedAtMs = r.longOrNull(12), deleted = r.bool(13),
+                editedAtMs = r.longOrNull(12), deleted = r.bool(13), unconfirmed = r.bool(14),
             )
         }
         if (plain.isEmpty()) return@transaction plain
@@ -363,12 +405,12 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     private fun attachment(r: Row) = Attachment(
         position = r.int(1), kind = AttachmentKind.entries[r.int(2)], state = AttachmentState.entries[r.int(3)], size = r.long(4), mime = r.text(5),
         name = r.textOrNull(6), width = r.longOrNull(7)?.toInt(), height = r.longOrNull(8)?.toInt(), thumb = r.blobOrNull(9), expiresAtMs = r.longOrNull(10),
-        objectId = r.textOrNull(11), key = r.blobOrNull(12), digest = r.blobOrNull(13), file = r.textOrNull(14), writeKey = r.blobOrNull(15),
+        objectId = r.textOrNull(11), key = r.blobOrNull(12), digest = r.blobOrNull(13), file = r.textOrNull(14), writeKey = r.blobOrNull(15), moved = r.long(16),
     )
 
     private fun contact(r: Row) = Contact(
         userId = r.text(0), username = r.text(1), name = r.textOrNull(2), state = ContactState.entries[r.int(3)], verifiedAtMs = r.longOrNull(4),
-        muted = r.bool(5), draft = r.textOrNull(6), addedAtMs = r.long(7),
+        muted = r.bool(5), draft = r.textOrNull(6), addedAtMs = r.long(7), stopped = r.bool(8), gone = r.bool(9), answered = r.bool(10),
     )
 
     companion object {
@@ -378,9 +420,9 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         private const val HIDDEN = 2
         private const val GONE = 3
 
-        private const val CONTACT = "c.user_id, c.username, c.name, c.state, c.verified_at, c.muted, c.draft, c.added_at"
-        private const val CONTACT_COLUMNS = 8
-        private const val ATTACHMENT = "position, kind, state, size, mime, name, width, height, thumb, expires_at, object_id, enc_key, digest, file, write_key"
+        private const val CONTACT = "c.user_id, c.username, c.name, c.state, c.verified_at, c.muted, c.draft, c.added_at, c.stopped, c.gone, c.token_ver > 0"
+        private const val CONTACT_COLUMNS = 11
+        private const val ATTACHMENT = "position, kind, state, size, mime, name, width, height, thumb, expires_at, object_id, enc_key, digest, file, write_key, moved"
 
         /**
          * Turns what the user typed into an FTS5 query: every word must occur, as the beginning of a

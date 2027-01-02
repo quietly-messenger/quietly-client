@@ -8,6 +8,7 @@ abstract class LockedDatabase : SqlDatabase {
     private val lock = ReentrantLock()
     private var depth = 0
     private var broken = false
+    private var checkpointDue = false
     private var closed = false
 
     protected abstract fun rawExecute(sql: String, args: Array<out Any?>): Int
@@ -77,11 +78,17 @@ abstract class LockedDatabase : SqlDatabase {
             rollback()
             throw DatabaseException("the commit failed", e)
         }
+        if (checkpointDue) checkpoint()
         result
     }
 
     override fun checkpoint(): Unit = locked {
-        check(depth == 0) { "checkpoint inside a transaction" }
+        // Only possible between transactions, so the one that is running does it at its end.
+        if (depth > 0) {
+            checkpointDue = true
+            return
+        }
+        checkpointDue = false
         rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", emptyArray()) { }
     }
 

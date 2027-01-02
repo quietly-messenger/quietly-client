@@ -76,7 +76,12 @@ private fun CodeBox(code: String) {
 private fun whereFrom(ui: AppUi): AnnotatedString {
     val stage by ui.core.stage.collectAsState()
     val me = (stage as? Stage.Open)?.me
-    return strong(Q.s.writeNext + " " to false, me?.username.orEmpty() to true, ", " to false, me?.server.orEmpty() to true, "." to false)
+    val security by ui.core.security.collectAsState()
+    val since = security.codeSinceMs?.let { Q.s.date(momentOf(it), withYear = true) }
+    return strong(
+        (if (since == null) Q.s.writeNext else Q.s.writeNextDate) + " " to false,
+        me?.username.orEmpty() to true, ", " to false, me?.server.orEmpty() to true, (if (since == null) "" else ", ") to false, since.orEmpty() to true, "." to false,
+    )
 }
 
 @Composable
@@ -178,19 +183,20 @@ fun RecoveryScreen(ui: AppUi) {
                 Para(whereFrom(ui))
                 if (!security.codeSaved) Button(s.codeWritten, { ui.push(Route.Code(CodeStep.CHECK)) }, look = ButtonLook.PRIMARY)
             }
+            if (!ui.core.linking) return@Scroll
             Line()
-            SettingRow(Icons.Refresh, s.replaceCode, s.replaceCodeHint, onClick = {
-                ui.ask(s.replaceAsk, s.replaceText, s.replace) {
-                    ui.push(Route.Making(Work.NEW_KEYS))
-                    when (val a = ui.core.resetIdentity()) {
-                        is Answer.Ok -> ui.swap(Route.Code(CodeStep.FRESH))
-                        is Answer.No -> {
-                            ui.stack.removeAll { it.route is Route.Making }
-                            ui.say(ui.explain(a.why))
-                        }
-                    }
-                }
-            })
+            SettingRow(Icons.Refresh, s.replaceCode, s.replaceCodeHint, onClick = { ui.push(Route.NewerCode(ResetFrom.SETTINGS)) })
+        }
+    }
+}
+
+internal suspend fun AppUi.replaceCode() {
+    swap(Route.Making(Work.NEW_KEYS))
+    when (val a = core.resetIdentity()) {
+        is Answer.Ok -> swap(Route.Code(CodeStep.FRESH))
+        is Answer.No -> {
+            stack.removeAll { it.route is Route.Making }
+            say(explain(a.why))
         }
     }
 }

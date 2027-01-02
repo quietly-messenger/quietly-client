@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ import org.quietly.app.core.SearchKind
 import org.quietly.app.core.SearchResult
 import org.quietly.app.core.SecurityState
 import org.quietly.app.core.Stage
+import org.quietly.app.core.Trouble
 import org.quietly.app.core.Unreadable
 import org.quietly.demo.resources.Res
 
@@ -66,6 +68,10 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
     override val devices = MutableStateFlow<List<DeviceItem>>(emptyList())
     override val linkedNotice = MutableStateFlow<DeviceItem?>(null)
     override val push = MutableStateFlow(false)
+    override val trouble = MutableStateFlow<Trouble?>(null)
+    override val failures = MutableSharedFlow<Problem>()
+    override val linking = true
+    override val plainHttp = MutableStateFlow(false)
 
     var people = demoChats()
     var me = Me("denys_p", "quietly.example", mainDevice = phone)
@@ -151,7 +157,7 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
     override suspend fun saveFile(file: FileItem) = true
 
     override suspend fun prepare(pick: Pick): Prepared? {
-        val bytes = pick.read() ?: return null
+        val bytes = pick.read(100L * 1024 * 1024) ?: return null
         val image = if (pick.image) runCatching { bytes.decodeToImageBitmap() }.getOrNull() else null
         val size = if (own.isEmpty() && fast) 9_400_000 else bytes.size.toLong()
         return Prepared(pick.name, image, if (image != null) minOf(size, 900_000) else null, size, image == null || asFile, pick)
@@ -450,6 +456,8 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
         erase()
         return Answer.Ok(Unit)
     }
+
+    override suspend fun eraseDevice() = erase()
 
     override fun setPush(on: Boolean) {
         push.value = on

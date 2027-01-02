@@ -239,9 +239,9 @@ class MediaTest {
 
     @Test
     fun namesOfFiles() {
-        assertEquals("file", Media.fileName(" .. "))
-        assertEquals("a_b_c.txt", Media.fileName("a/b\\c.txt\n"))
-        val long = Media.fileName("ї".repeat(300) + ".pdf")
+        assertEquals("file", fileName(" .. "))
+        assertEquals("a_b_c.txt", fileName("a/b\\c.txt\n"))
+        val long = fileName("ї".repeat(300) + ".pdf")
         assertTrue(long.endsWith(".pdf") && long.encodeToByteArray().size <= 255)
     }
 }

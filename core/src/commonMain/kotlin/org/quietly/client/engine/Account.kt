@@ -74,12 +74,21 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** Somebody else changed this account's key. Nothing is sent or received until the user decides. */
     var alarm by Number("alarm")
 
-    /** Registration was sent, and its answer is missing: 1. */
+    /** Registration was sent, and its answer is missing: 1. New keys for the account are not with the server yet: [RESET]. */
     var unanswered by Number("unanswered")
+
+    /** What [RESET] has to send: the old code vouches for the new key. */
+    var resetStatement by Blob("reset_statement")
+    var resetSignature by Blob("reset_sig")
+    var record by Blob("record")
     var arrived by Text("arrived")
     var linkedNotice by Number("linked_notice")
 
     val exists: Boolean get() = userId != null && self != null
+
+    companion object {
+        const val RESET = 3L
+    }
 
     val signed: SignedList get() = SignedList(list!!, listSignature!!)
     fun listInfo(): ListInfo = crypto.listInfo(list!!)

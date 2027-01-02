@@ -16,6 +16,8 @@ import org.quietly.client.crypto.RecoveryStatus
 import org.quietly.client.crypto.VerifiedIdentity
 import org.quietly.client.db.MessageStore
 import org.quietly.client.db.SqlDatabase
+import kotlinx.serialization.json.Json
+import org.quietly.client.api.PrekeysJson
 import kotlin.random.Random
 
 /** A recovery code that belongs to an account. Nothing was sent to the server yet. */
@@ -104,6 +106,14 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         finish(db, account)
     }
 
+    /** After [register] ended without an answer: whether the account exists now. If so, it is complete. */
+    suspend fun arrived(db: SqlDatabase, server: Server): Boolean {
+        val account = Account(db, crypto)
+        if (!account.exists || account.unanswered != 1L || !registered(server, account)) return false
+        finish(db, account)
+        return true
+    }
+
     private suspend fun registered(server: Server, account: Account): Boolean = try {
         server.identity(account.userId!!).list.contentEquals(account.list)
     } catch (e: ApiException) {
@@ -135,7 +145,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val id = r.verified.list.nextDeviceId
         val device = fresh(userId, r.answer.aik, id, at)
         val gone = r.verified.list.devices.map { it.id }.filter { it !in keep }.distinct()
-        val list = crypto.nextList(r.code, r.answer.aik, claimed(r.answer).list, at, listOf(device.record), gone, id)
+        val list = crypto.nextList(r.code, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), gone, id)
         val keys = db.transaction {
             account.fill(server, userId, r.username, id, r.code, r.answer.aik, device.self)
             account.list = list.list
@@ -159,42 +169,60 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         finish(db, account)
     }
 
-    /** New keys for the whole account: nobody who holds the old code or the old phone can use them (§3.6). */
-    suspend fun reset(db: SqlDatabase, server: Server, r: Recovered): String {
+    /**
+     * New keys for the whole account: nobody who holds the old code or the old phone can use them (§3.6). Here they are
+     * only made and stored. [finishReset] tells the server, and that must not happen before the new code is safe on the
+     * disk: from then on the old one is worth nothing.
+     */
+    suspend fun reset(db: SqlDatabase, server: Server, r: Recovered) {
         MessageStore(db) { it }
         val account = Account(db, crypto)
         val at = server.time()
         val userId = Encoding.uuidToBytes(r.answer.userId)
         val id = r.verified.list.nextDeviceId
-        val (recovery, text) = crypto.newCode(CodeKind.RECOVERY)
+        val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, _) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, id, at)
-        val list = crypto.nextList(recovery, r.answer.aik, claimed(r.answer).list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id)
+        val list = crypto.nextList(recovery, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id)
         val step = crypto.signReset(r.code, userId, aik, list.list)
-        val keys = db.transaction {
+        db.transaction {
             account.fill(server, userId, r.username, id, recovery, aik, device.self)
             account.list = list.list
             account.listSignature = list.signature
             account.introToken = crypto.random(32)
             account.contactToken = crypto.random(32)
             account.arrived = "RESTORED"
+            account.record = device.record
+            account.resetStatement = step.statement
+            account.resetSignature = step.signature
+            account.unanswered = Account.RESET
             upkeep(db, account, server).addPrekeys(now())
         }
-        send(server, account) {
-            val answer = server.reset(
+    }
+
+    /** Sends the same bytes until an answer comes. Does nothing if there is no reset to finish. */
+    suspend fun finishReset(db: SqlDatabase, server: Server) {
+        val account = Account(db, crypto)
+        if (account.unanswered != Account.RESET) return
+        server.info()
+        if (!registered(server, account)) {
+            val keys = db.query("SELECT upload FROM manifests ORDER BY id DESC LIMIT 1") { Json.decodeFromString(PrekeysJson.serializer(), it.blob(0).decodeToString()) }.single()
+            server.reset(
                 account.signer(server.host),
                 ResetAccountJson(
-                    ResetJson(step.statement, step.signature), list.list, list.signature, device.record, keys.manifest, keys.manifestSignature, keys.oneTime,
-                    account.introToken!!, TokenHash(crypto.sha256(account.contactToken!!)),
+                    ResetJson(account.resetStatement!!, account.resetSignature!!), account.list!!, account.listSignature!!, account.record!!,
+                    keys.manifest, keys.manifestSignature, keys.oneTime, account.introToken!!, TokenHash(crypto.sha256(account.contactToken!!)),
                 ),
             )
-            db.transaction {
-                account.introVersion = answer.introTokenVersion
-                account.contactVersion = answer.contactTokenVersion
-            }
         }
-        finish(db, account)
-        return text
+        val state = server.accountState(account.signer(server.host), null)
+        db.transaction {
+            account.introVersion = state.introTokenVersion
+            account.contactVersion = state.contactTokenVersion
+            account.resetStatement = null
+            account.resetSignature = null
+            finish(db, account)
+        }
     }
 
     /** Identical bytes may be sent twice, so an answer that got lost is asked for once more. */

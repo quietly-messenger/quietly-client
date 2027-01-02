@@ -46,6 +46,7 @@ import org.quietly.app.core.MessageItem
 import org.quietly.app.core.Network
 import org.quietly.app.core.Note
 import org.quietly.app.core.Stage
+import org.quietly.app.core.Trouble
 import org.quietly.app.core.Unreadable
 
 /** A tappable row of a list of people. In a wide window it is a rounded tile. */
@@ -161,6 +162,13 @@ private fun Notices(ui: AppUi) {
     val security by ui.core.security.collectAsState()
     val linked by ui.core.linkedNotice.collectAsState()
     val now = LocalNow.current
+    val trouble by ui.core.trouble.collectAsState()
+    when (trouble) {
+        Trouble.KEY_CHANGED -> Strip(Q.s.troubleKeys, Icons.Warning)
+        Trouble.REMOVED -> Strip(Q.s.troubleRemoved, Icons.Warning)
+        Trouble.GAP -> Strip(Q.s.troubleGap, Icons.Warning)
+        null -> Unit
+    }
     if (!security.codeSaved) ActionStrip(Q.s.codeNotSaved, Icons.Key, { ui.viewRecoveryCode() })
     linked?.let { d ->
         ActionStrip(Q.s.deviceLinked(d.name ?: Q.s.deviceNo(d.number), momentOf(d.sinceMs), now), Icons.Computer, { ui.push(Route.Devices) }, { ui.core.closeLinkedNotice() })

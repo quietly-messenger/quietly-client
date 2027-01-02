@@ -40,6 +40,7 @@ fun DevicesScreen(ui: AppUi) {
                     onClick = if (main && !d.thisOne) ({ ui.askRemove(d, name) }) else null,
                 )
             }
+            if (!ui.core.linking) return@Scroll
             Line()
             if (main) {
                 Form {

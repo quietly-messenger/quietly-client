@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # Pinned to the branch of quietly-crypto's PR #7 (protocol v2 with the linking of devices), until it is merged.
-DEFAULT_REF="c8babb34dd3057c25cbb88b1493fddaa26452c3b"
+DEFAULT_REF="18aa2436862fcf855492b56c0f0465529dce6803"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out_dir="${BUILD_CRYPTO_OUT:-$here/build}"

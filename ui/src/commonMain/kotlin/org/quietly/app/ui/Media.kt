@@ -107,7 +107,9 @@ private fun Preview(ui: AppUi, chat: ChatItem, picks: List<Pick>, state: ChatSta
         ready = true
         if (items.isEmpty()) {
             ui.closeOverlay()
-            ui.say(ui.strings.failed)
+            ui.say(ui.strings.fileRefused)
+        } else if (items.size < picks.size) {
+            ui.say(ui.strings.fileRefused)
         }
     }
     val close = {
@@ -192,10 +194,19 @@ private fun Thumbs(count: Int, at: Int, picture: @Composable (Int) -> ImageBitma
 
 // ---- looking ----
 
+/** Files that install or run something when they are opened. */
+private val RUNNABLE = setOf(
+    "apk", "apks", "xapk", "aab", "jar", "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk", "reg", "sh", "run", "bin",
+    "deb", "rpm", "appimage", "flatpakref", "desktop", "py", "pl", "command", "app", "dmg", "pkg", "html", "htm", "svg", "docm", "xlsm", "pptm",
+)
+
 fun AppUi.openFile(chat: ChatItem, m: MessageItem, file: FileItem, state: ChatState) {
     scope.launch {
         when (file.state) {
-            PhotoState.READY -> if (!core.openFile(file)) say(strings.failed)
+            PhotoState.READY -> {
+                val open = suspend { if (!core.openFile(file)) say(strings.failed) }
+                if (file.name.substringAfterLast('.', "").lowercase() in RUNNABLE) ask(strings.runsCode, "${file.name}\n\n${strings.runsCodeText}", strings.openLink, run = open) else open()
+            }
             PhotoState.ON_SERVER -> state.conversation.download(m.id)
             PhotoState.EXPIRED -> say(strings.expired)
             PhotoState.LOADING -> Unit

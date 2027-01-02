@@ -120,6 +120,7 @@ internal object Schema {
               hello_ver      INTEGER NOT NULL DEFAULT 0,  -- version of our token that was sent
               hello_at       INTEGER NOT NULL DEFAULT 0,
               hello_due      INTEGER,
+              waiting_since  INTEGER NOT NULL DEFAULT 0,  -- sending in sessions of theirs that are not confirmed
               check_at       INTEGER,                     -- when to look for something to send
               PRIMARY KEY (user_id, device_id)
             ) WITHOUT ROWID
@@ -137,7 +138,9 @@ internal object Schema {
               recovery    INTEGER NOT NULL DEFAULT 0,  -- started after a failure: its first messages say so
               rs          INTEGER NOT NULL DEFAULT 0,  -- the peer says so: 1 waits for confirmation, 2 done
               held_token  BLOB,                        -- from a "hello" that waits for confirmation
-              acked_at    INTEGER NOT NULL DEFAULT 0
+              acked_at    INTEGER NOT NULL DEFAULT 0,
+              answer_at   INTEGER,                     -- when an empty answer is due
+              answers     INTEGER NOT NULL DEFAULT 0   -- how many went out for the same reason
             )
             """,
             "CREATE INDEX sessions_by_device ON sessions (user_id, device_id)",
@@ -185,7 +188,7 @@ internal object Schema {
             """,
             "CREATE INDEX outbox_by_session ON outbox (session)",
             "CREATE INDEX outbox_by_content ON outbox (content)",
-            "CREATE TABLE receipts_out (user_id TEXT NOT NULL, msg_id TEXT NOT NULL, due INTEGER NOT NULL, PRIMARY KEY (user_id, msg_id)) WITHOUT ROWID",
+            "CREATE TABLE receipts_out (user_id TEXT NOT NULL, msg_id TEXT NOT NULL, due INTEGER NOT NULL, quiet INTEGER NOT NULL, PRIMARY KEY (user_id, msg_id)) WITHOUT ROWID", // quiet: goes along with another one if it can
             // Received in a session that is not confirmed yet.
             """
             CREATE TABLE held (

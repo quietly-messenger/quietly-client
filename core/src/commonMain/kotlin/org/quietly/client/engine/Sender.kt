@@ -115,6 +115,7 @@ internal class Sender(
         val person = people.find(user) ?: return Plan.Nothing
         if (person.state != ContactState.ACCEPTED || person.stopped || person.gone) return Plan.Nothing
 
+        answerAll(d)
         answers(d, person)
         val (all, chosen) = ledger.choose(user, device, fresh, now())
         val session = if (fresh != null) all.firstOrNull { it.id == fresh } else chosen
@@ -136,15 +137,44 @@ internal class Sender(
             val wait = mayStart(d, open)
             if (wait == null) return Plan.NewSession(startOver = false)
             ledger.check(user, device, wait)
-            return Plan.Nothing
+            return plannedLater(d)
         }
 
         val movesOver = session.info.confirmed || fresh != null || all.all { it.id == session.id || it.info.setAside || it.info.receiveOnly }
+        var room = room(session)
         for (c in open) {
+            if (room == 0) break // the rest goes out after the confirmation, which looks here again
             if (c.sentBefore && !(Kind.repeats(c.kind) && movesOver)) continue
             if (!seal(d, person, session.id, c, startOver || session.recovery)) return Plan.Nothing
+            room--
         }
         return plannedLater(d, session)
+    }
+
+    /** The other side keeps only so many messages of a session that it has not confirmed (§5.5). */
+    private fun room(s: StoredSession): Int = if (s.info.confirmed || !s.info.initiator) Int.MAX_VALUE else
+        (Rules.HELD_MAX - db.query("SELECT count(*) FROM deliveries WHERE session = ?", s.id) { it.int(0) }.single()).coerceAtLeast(0)
+
+    /** Writes the empty answers that are due (§5.5). One that is over a limit waits and is not dropped. */
+    private fun answerAll(d: Device) {
+        val all = ledger.sessions(d.userId, d.id)
+        for (s in all) {
+            if ((s.answerAt ?: continue) > now()) continue
+            if (s.info.receiveOnly || s.answers > 0 && (s.info.confirmed || !ledger.answerDue(s, d, all, 1))) {
+                ledger.setSession(s.id, "answer_at", null)
+                continue
+            }
+            val today = db.query("SELECT count(*) FROM contents WHERE user_id = ? AND device_id = ? AND kind = ? AND created_at > ?", d.userId, d.id, Kind.ACK, now() - DAY) { it.int(0) }.single()
+            if (today >= Rules.ACKS_PER_DAY) {
+                ledger.setSession(s.id, "answer_at", now() + HOUR)
+                continue
+            }
+            ledger.setSession(s.id, "acked_at", now())
+            val again = if (s.info.initiator || s.info.confirmed) null else Rules.ANSWER_AGAIN.getOrNull(s.answers)
+            ledger.setSession(s.id, "answer_at", again?.let { now() + it })
+            ledger.setSession(s.id, "answers", s.answers + 1)
+            ledger.addContent(d.userId, Kind.ACK, newId(crypto), "{}", now(), now(), device = d.id, session = s.id, due = now() + random.nextLong(Rules.RECEIPT_DELAY))
+        }
     }
 
     private fun plannedLater(d: Device, session: StoredSession? = null): Plan {
@@ -154,6 +184,7 @@ internal class Sender(
             ledger.nextDue(d.userId, now()),
             d.helloDue?.takeIf { d.helloVersion < account.contactVersion },
             d.startOverAt?.takeIf { d.startOver },
+            ledger.nextAnswer(d),
         ).minOrNull()
         if (later != null) ledger.check(d.userId, d.id, maxOf(later, now() + 1))
         return Plan.Nothing
@@ -199,6 +230,7 @@ internal class Sender(
         val sealed = try {
             crypto.seal(account.self!!, s.blob, content, 0, now())
         } catch (x: CryptoException) {
+            if (x.ownFault && (x.code != CryptoException.STORED_DAMAGED || crypto.isSession(s.blob))) throw x
             if (x.code == CryptoException.STORED_DAMAGED) {
                 ledger.deleteSession(s.id)
                 ledger.set(d, "start_over", true)
@@ -208,6 +240,7 @@ internal class Sender(
             return false
         }
         ledger.saveSession(s.id, sealed.session)
+        if (d.waitingSince == 0L && sealed.session.info.waitingSinceMs != 0L) ledger.set(d, "waiting_since", sealed.session.info.waitingSinceMs)
         ledger.post(c.id, d.userId, d.id, s.id, sealed.blob, !Kind.wakes(c.kind), if (first) s.info.fetchedAtMs + Rules.UNANSWERED else null)
         ledger.sent(c.id, d.id, s.id)
         return true

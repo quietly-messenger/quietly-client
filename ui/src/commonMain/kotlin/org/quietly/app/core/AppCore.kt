@@ -2,6 +2,7 @@ package org.quietly.app.core
 
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** Everything the screens ask for. `DemoCore` answers from memory, the real core with a database and a server. */
@@ -12,6 +13,9 @@ interface AppCore {
     val entry: Entry
     val lock: Lock
 
+    /** Something the user asked for did not work, and the screen that asked may be gone already. */
+    val failures: SharedFlow<Problem>
+
     /** Null while the list is being read. */
     val chats: StateFlow<List<ChatItem>?>
     val devices: StateFlow<List<DeviceItem>>
@@ -19,6 +23,15 @@ interface AppCore {
     /** "Linked a device" stays above the list until it is closed. */
     val linkedNotice: StateFlow<DeviceItem?>
     val push: StateFlow<Boolean>
+
+    /** Something about this account that only the user can sort out. */
+    val trouble: StateFlow<Trouble?>
+
+    /** Whether a second device can be linked and the keys replaced. Otherwise nothing offers it. */
+    val linking: Boolean
+
+    /** A development build that talks to a server over plain HTTP. */
+    val plainHttp: StateFlow<Boolean>
     fun setPush(on: Boolean)
 
     fun conversation(chatId: String): Conversation
@@ -65,6 +78,20 @@ interface AppCore {
     suspend fun linkScanned(text: String): Answer<LinkOffer>
     suspend fun linkConfirm(same: Boolean): Answer<Unit>
     suspend fun deleteAccount(): Answer<Unit>
+
+    /** Removes everything from this device. Only after the user has confirmed it. */
+    suspend fun eraseDevice()
+}
+
+enum class Trouble {
+    /** Somebody else has put new keys on this account. */
+    KEY_CHANGED,
+
+    /** This device was removed from the account. */
+    REMOVED,
+
+    /** The mailbox was full for a while, and some messages did not arrive. */
+    GAP,
 }
 
 sealed interface Stage {
@@ -76,6 +103,9 @@ sealed interface Stage {
     /** Desktop, at every start, and after five wrong PINs. */
     data class NeedPassphrase(val afterWrongPins: Boolean) : Stage
     data object Locked : Stage
+
+    /** The file that guards the keys is missing or unreadable. Nothing is deleted until the user says so. */
+    data object Damaged : Stage
     data class Open(val me: Me) : Stage
 }
 
@@ -120,8 +150,26 @@ interface Conversation {
     suspend fun edits(messageId: String): List<EditItem>
 }
 
-/** A file the user chose. [read] is called on a background thread. */
-class Pick(val name: String, val image: Boolean, val read: () -> ByteArray?)
+/** A file the user chose. [pieces] hands over its content, on a background thread. False if it cannot be read. */
+class Pick(val name: String, val image: Boolean, val pieces: (take: (ByteArray) -> Unit) -> Boolean) {
+    /** All of it, or null if it cannot be read or is larger than [limit]. */
+    fun read(limit: Long): ByteArray? {
+        val parts = ArrayList<ByteArray>()
+        var size = 0L
+        val complete = pieces {
+            size += it.size
+            if (size <= limit) parts += it else parts.clear()
+        }
+        if (!complete || size > limit) return null
+        val all = ByteArray(size.toInt())
+        var at = 0
+        for (p in parts) {
+            p.copyInto(all, at)
+            at += p.size
+        }
+        return all
+    }
+}
 
 /** [photo] is ready to send without its metadata, [original] is the untouched file. */
 class Prepared(val name: String, val preview: ImageBitmap?, val photoSize: Long?, val fileSize: Long, var asFile: Boolean, val handle: Any)
@@ -154,7 +202,8 @@ data class LockState(
     val lockedAfterThree: Boolean = false,
 )
 
-enum class PinAnswer { OK, WRONG, WAIT, LOCKED, ERASED }
+/** [FAILED] is a problem of this device, such as a full disk, and says nothing about the PIN. */
+enum class PinAnswer { OK, WRONG, WAIT, LOCKED, ERASED, FAILED }
 
 interface Lock {
     val state: StateFlow<LockState>

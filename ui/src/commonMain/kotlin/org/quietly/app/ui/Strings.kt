@@ -441,6 +441,7 @@ class Strings(val english: Boolean) {
     )
     val countHardware = t("Спроби рахує захищений чип цього телефона.", "This phone’s secure chip counts the tries.")
     val ifPhoneLost = t("Якщо втратиш телефон", "If you lose the phone")
+    val ifComputerLost = t("Якщо втратиш комп’ютер", "If you lose the computer")
     val recoveryCode = t("Код відновлення", "Recovery code")
     val recoveryCodeHint = t("Поверне нік на новому телефоні", "Brings your username back on a new phone")
     val notWrittenYet = t("Ще не записано", "Not written down yet")
@@ -471,6 +472,10 @@ class Strings(val english: Boolean) {
     val duressCode = t("Нік поверне лише код відновлення", "Only the recovery code brings the username back")
     val duressCodeText = t("Без нього новий телефон до цього акаунта вже не під’єднати", "Without it no new phone can join this account")
     val duressStays = t("Залишиться деінде", "Stays elsewhere")
+    val duressStaysMain = t(
+        "Пристрої співрозмовників і копії диска, зроблені раніше: їх відкриє стара фраза",
+        "Other people’s devices and earlier copies of this disk, which the old passphrase still opens",
+    )
     val duressStaysDesktop = t(
         "Твій телефон, пристрої співрозмовників і копії диска, зроблені раніше: їх відкриє стара фраза",
         "Your phone, other people’s devices and earlier copies of this disk, which the old passphrase still opens",
@@ -776,6 +781,30 @@ class Strings(val english: Boolean) {
     val waitingForPhoneText = t("Підтверди там, що цифри ті самі.", "Confirm there that the digits are the same.")
 
     // ---- when something goes wrong ----
+    val damagedTitle = t("Не вдається прочитати ключі", "The keys cannot be read")
+    val damagedText = t(
+        "Файл, що захищає твої дані, зник або пошкоджений. Quietly нічого не видаляє без твого дозволу. Якщо маєш код відновлення, можна почати заново й повернути нік, але не повідомлення.",
+        "The file that guards your data is missing or damaged. Quietly deletes nothing without asking. With the recovery code you can start again and get your username back, but not the messages.",
+    )
+    val eraseAll = t("Стерти й почати заново", "Erase and start again")
+    val eraseAllAsk = t("Стерти все на цьому пристрої?", "Erase everything on this device?")
+    val eraseAllText = t("Повідомлення, фото й ключі зникнуть назавжди.", "Messages, photos and keys will be gone for good.")
+    val troubleKeys = t(
+        "Хтось замінив ключі твого акаунта. Quietly нічого не надсилає. Якщо це не ти, віднови акаунт за кодом.",
+        "Somebody replaced the keys of your account. Quietly sends nothing. If it was not you, restore the account with your code.",
+    )
+    val troubleRemoved = t(
+        "Цей пристрій від’єднано від акаунта. Старі повідомлення лишаються тут, нові не надходять.",
+        "This device was removed from the account. Old messages stay here, new ones do not arrive.",
+    )
+    val troubleGap = t(
+        "Поки тебе не було, скринька переповнилася, і частина повідомлень не дійшла. Попроси надіслати їх ще раз.",
+        "Your mailbox was full while you were away, and some messages did not arrive. Ask people to send them again.",
+    )
+    val unconfirmed = t("Відправника не підтверджено", "Sender not confirmed")
+    val fileRefused = t("Не вдалося додати файл. Можливо, він порожній або більший за 100 МБ.", "The file could not be added. It may be empty or larger than 100 MB.")
+    val runsCode = t("Цей файл може запустити програму", "This file can run a program")
+    val runsCodeText = t("Відкривай, лише якщо чекаєш на нього й довіряєш тому, хто надіслав.", "Open it only if you expect it and trust the person who sent it.")
     val failedNetwork = t("Сервер не відповідає. Спробуй ще раз трохи згодом.", "The server does not answer. Try again a little later.")
     val failedLimit = t("Забагато спроб. Зачекай кілька хвилин.", "Too many tries. Wait a few minutes.")
     val failed = t("Не вийшло. Спробуй ще раз.", "That did not work. Try again.")

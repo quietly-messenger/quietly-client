@@ -217,6 +217,17 @@ fun AccountScreen(ui: AppUi, page: Page) {
     }
 }
 
+/** The keys cannot be read. Perhaps the file comes back, so nothing is deleted by itself. */
+@Composable
+fun DamagedScreen(ui: AppUi) {
+    val s = Q.s
+    Box(Modifier.fillMaxSize().background(Q.c.bg), Alignment.Center) {
+        EmptyState(s.damagedTitle, s.damagedText, head = { Mark(64.dp) }) {
+            Button(s.eraseAll, { ui.ask(s.eraseAllAsk, s.eraseAllText, s.eraseAll) { ui.core.eraseDevice() } }, Modifier, ButtonLook.DANGER)
+        }
+    }
+}
+
 private const val INVITE_LENGTH = 28
 private const val RECOVERY_LENGTH = 34
 
@@ -225,8 +236,10 @@ fun HaveScreen(ui: AppUi) {
     val s = Q.s
     Solo(s.haveAccount, ui) {
         Form(bottom = 6.dp) { Para(s.haveAccountText) }
-        SettingRow(Icons.QrCode2, if (ui.host.phone) s.linkToOther else s.linkToPhone, s.linkToPhoneHint, onClick = { ui.push(Route.WaitForLink) })
-        Line()
+        if (ui.core.linking) {
+            SettingRow(Icons.QrCode2, if (ui.host.phone) s.linkToOther else s.linkToPhone, s.linkToPhoneHint, onClick = { ui.push(Route.WaitForLink) })
+            Line()
+        }
         SettingRow(Icons.Key, s.enterCode, s.enterCodeHint, onClick = { ui.push(Route.Restore()) })
     }
 }

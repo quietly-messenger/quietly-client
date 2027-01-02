@@ -19,6 +19,10 @@ internal object Rules {
     const val TTL = 30 * DAY
     const val UNANSWERED = 24 * HOUR
     const val HELD_MAX = 200
+    const val HELD_MAX_DEVICE = 2000
+
+    /** When an answer that did not lead to a confirmation goes out again. */
+    val ANSWER_AGAIN = longArrayOf(HOUR, 6 * HOUR, 24 * HOUR)
     const val ACKS_PER_DAY = 20
     const val REQUESTS_MAX = 100
     const val LOOKUPS_PER_HOUR = 20
@@ -26,6 +30,7 @@ internal object Rules {
     const val START_OVER_PER_DAY = 10
     const val EDIT_WINDOW = 24 * HOUR
     const val RECEIPT_DELAY = 3_000L
+    const val QUIET_RECEIPT_DELAY = 24 * HOUR
     const val RECEIPT_SPREAD = 120_000L
     const val TOKEN_SPREAD = 24 * HOUR
     const val PARKED_FOR = 7 * DAY
@@ -55,6 +60,9 @@ internal class Device(
     val helloVersion: Long,
     val helloAt: Long,
     val helloDue: Long?,
+
+    /** Since when we send in sessions that this device has not confirmed. 0: we do not. */
+    val waitingSince: Long,
 )
 
 internal class StoredSession(
@@ -67,6 +75,10 @@ internal class StoredSession(
     val rs: Int,
     val heldToken: ByteArray?,
     val ackedAt: Long,
+
+    /** When an empty answer is due in this session, and how many went out for the same reason. */
+    val answerAt: Long?,
+    val answers: Int,
 )
 
 internal class Due(
@@ -106,13 +118,13 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     private fun devices(where: String, vararg args: Any?) = db.query(
         """
         SELECT user_id, device_id, ident, peer, added_at, last_manifest, generation, confirmed_once, restored, starts, started_at,
-          bad_row, start_over, start_over_at, started_over, hello_ver, hello_at, hello_due FROM devices $where
+          bad_row, start_over, start_over_at, started_over, hello_ver, hello_at, hello_due, waiting_since FROM devices $where
         """,
         *args,
     ) {
         Device(
             it.text(0), it.int(1), it.blob(2), it.blobOrNull(3), it.long(4), it.long(5), it.long(6), it.bool(7), it.bool(8), it.int(9), it.long(10),
-            it.int(11), it.bool(12), it.longOrNull(13), it.long(14), it.long(15), it.long(16), it.longOrNull(17),
+            it.int(11), it.bool(12), it.longOrNull(13), it.long(14), it.long(15), it.long(16), it.longOrNull(17), it.long(18),
         )
     }
 
@@ -152,15 +164,15 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     // ---- sessions ----
 
     fun sessions(user: String, device: Int): List<StoredSession> = db.query(
-        "SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY id",
+        "SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY id",
         user, device, map = ::session,
     )
 
     fun session(id: Long): StoredSession? =
-        db.query("SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at FROM sessions WHERE id = ?", id, map = ::session).firstOrNull()
+        db.query("SELECT id, blob, info, created_seq, first_seq, recovery, rs, held_token, acked_at, answer_at, answers FROM sessions WHERE id = ?", id, map = ::session).firstOrNull()
 
     private fun session(r: Row) = StoredSession(
-        r.long(0), r.blob(1), crypto.info(r.blob(2)), r.long(3), r.longOrNull(4), r.bool(5), r.int(6), r.blobOrNull(7), r.long(8),
+        r.long(0), r.blob(1), crypto.info(r.blob(2)), r.long(3), r.longOrNull(4), r.bool(5), r.int(6), r.blobOrNull(7), r.long(8), r.longOrNull(9), r.int(10),
     )
 
     fun addSession(user: String, device: Int, s: Session, seq: Long, firstSeq: Long?, recovery: Boolean): Long = db.insert(
@@ -170,6 +182,25 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
 
     fun saveSession(id: Long, s: Session) {
         db.execute("UPDATE sessions SET blob = ?, info = ? WHERE id = ?", s.blob, s.info.raw, id)
+    }
+
+    fun nextAnswer(d: Device): Long? = db.query("SELECT min(answer_at) FROM sessions WHERE user_id = ? AND device_id = ?", d.userId, d.id) { it.longOrNull(0) }.single()
+
+    fun holds(user: String, device: Int, tag: ByteArray): Boolean =
+        db.query("SELECT 1 FROM held WHERE user_id = ? AND device_id = ? AND tag = ? LIMIT 1", user, device, tag) { true }.isNotEmpty()
+
+    /** Whether the other side needs an empty message in this session to go on (§5.5). */
+    fun answerDue(s: StoredSession, device: Device, all: List<StoredSession>, type: Int): Boolean {
+        val at = all.indexOfFirst { it.id == s.id }
+        return at >= 0 && crypto.answerDue(all.map { it.info.raw }, at, type, holds(device.userId, device.id, s.info.tag))
+    }
+
+    /** As [Contents.receipt] tells: what this device has not confirmed goes out again when its turn comes. */
+    fun forgetUnconfirmed(user: String, device: Int) {
+        for (s in sessions(user, device)) {
+            if (!s.info.initiator || s.info.confirmed) continue
+            db.execute("DELETE FROM deliveries WHERE device_id = ? AND session = ? AND NOT EXISTS (SELECT 1 FROM receipts_in r WHERE r.content = deliveries.content AND r.device_id = ?)", device, s.id, device)
+        }
     }
 
     fun setSession(id: Long, column: String, value: Any?) {
@@ -183,7 +214,8 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
     /** The session to send in, or null if a new one is needed. Deletes what the library says is too much. */
     fun choose(user: String, device: Int, processing: Long?, now: Long): Pair<List<StoredSession>, StoredSession?> {
         val all = sessions(user, device)
-        val c = crypto.choose(all.map { it.info.raw }, processing?.let { p -> all.indexOfFirst { it.id == p } }, now)
+        val (ever, since) = db.query("SELECT confirmed_once, waiting_since FROM devices WHERE user_id = ? AND device_id = ?", user, device) { it.bool(0) to it.long(1) }.firstOrNull() ?: (false to 0L)
+        val c = crypto.choose(all.map { it.info.raw }, ever, since, processing?.let { p -> all.indexOfFirst { it.id == p } }, now)
         val chosen = c.index?.let(all::get)
         for (i in c.delete) deleteSession(all[i].id)
         return all.filterIndexed { i, _ -> i !in c.delete } to chosen
@@ -254,9 +286,9 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
 
     fun hold(user: String, device: Int, tag: ByteArray, content: ByteArray, serverTs: Long, now: Long) {
         db.execute("INSERT INTO held (user_id, device_id, tag, content, server_ts, at) VALUES (?, ?, ?, ?, ?, ?)", user, device, tag, content, serverTs, now)
-        db.execute(
-            "DELETE FROM held WHERE user_id = ? AND device_id = ? AND id NOT IN (SELECT id FROM held WHERE user_id = ? AND device_id = ? ORDER BY id DESC LIMIT ?)",
-            user, device, user, device, Rules.HELD_MAX,
-        )
+        // The sender keeps to this number in each session, so nothing of theirs is lost (Sender.room).
+        db.execute("DELETE FROM held WHERE user_id = ? AND device_id = ? AND tag = ? AND id NOT IN (SELECT id FROM held WHERE user_id = ? AND device_id = ? AND tag = ? ORDER BY id DESC LIMIT ?)", user, device, tag, user, device, tag, Rules.HELD_MAX)
+        // Held content outlives its session, and somebody may start one session after the other.
+        db.execute("DELETE FROM held WHERE user_id = ? AND device_id = ? AND id NOT IN (SELECT id FROM held WHERE user_id = ? AND device_id = ? ORDER BY id DESC LIMIT ?)", user, device, user, device, Rules.HELD_MAX_DEVICE)
     }
 }

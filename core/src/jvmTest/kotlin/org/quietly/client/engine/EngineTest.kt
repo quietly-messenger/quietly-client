@@ -229,7 +229,12 @@ class EngineTest {
             kotlinx.coroutines.runBlocking {
                 c.entrance().reset(c.db, c.server, c.entrance().checkRecovery(c.server, a.name, code))
             }
+            if (verified) c.engineLine.loseAnswersOf = "/v2/account/reset"
             c.load().online()
+            if (verified) {
+                c.waitFor("a lost answer") { c.engineLine.lost.get() > 0 }
+                c.engineLine.loseAnswersOf = null
+            }
             c.startChat(b.name)
             c.engine.send(b.engine.me, "нові ключі")
             b.waitFor("text", 40) { "нові ключі" in b.texts(a.engine.me) }
@@ -361,5 +366,59 @@ class EngineTest {
         a.waitFor("request") { a.engine.store.requests().firstOrNull() }
         b.engine.send(a.engine.me, "still here")
         a.waitFor("text") { "still here" in a.texts(b.engine.me) }
+    }
+
+    /** 300 texts in a row after the sessions broke: the other side keeps 200 until the new session is confirmed. */
+    @Test
+    fun moreThanTheOtherSideKeepsWaitsForTheConfirmation() {
+        val (a, b) = friends()
+        b.offline()
+        a.offline()
+        a.db.execute("DELETE FROM sessions")
+        for (i in 1..230) a.engine.send(b.engine.me, "m$i")
+        a.online()
+        a.waitFor("two hundred", 60) {
+            a.db.query("SELECT count(*) FROM outbox") { it.int(0) }.single() == 0 && a.messages(b.engine.me).count { it.outgoing && it.status >= MessageStatus.SENT } > 1
+        }
+        assertEquals(Rules.HELD_MAX, a.db.query("SELECT count(*) FROM deliveries WHERE session = (SELECT max(id) FROM sessions)") { it.int(0) }.single())
+        b.online()
+        b.waitFor("all", 90) { b.engine.store.between(a.engine.me, 0, Long.MAX_VALUE).count { it.body?.startsWith("m") == true } == 230 }
+    }
+
+    @Test
+    fun anAnswerThatGotLostIsRepeated() {
+        val (a, b) = friends()
+        // A starts anew, and B's empty answer does not arrive.
+        a.offline()
+        a.db.execute("DELETE FROM sessions")
+        b.engineLine.block = { it.url.encodedPath.endsWith("/v2/messages") && it.method.value == "POST" }
+        a.engine.send(b.engine.me, "first")
+        a.online()
+        b.waitFor("an answer") { b.db.query("SELECT count(*) FROM sessions WHERE id > 1 AND acked_at > 0") { it.int(0) }.single() == 1 }
+        b.waitFor("a held text") { b.db.query("SELECT count(*) FROM held") { it.int(0) }.single() > 0 }
+        b.offline()
+        b.db.execute("DELETE FROM outbox")
+        b.db.execute("UPDATE contents SET due = 0 WHERE kind = 'ack'")
+        b.engineLine.block = { false }
+        // Pretends that the answer went out before and was lost.
+        b.db.execute("INSERT OR IGNORE INTO deliveries (content, device_id, session) SELECT id, device_id, session FROM contents WHERE kind = 'ack'")
+        b.later = HOUR + MINUTE
+        b.restart().online()
+        b.waitFor("the text") { "first" in b.texts(a.engine.me) }
+    }
+
+    @Test
+    fun receiptsForReactionsGoAlongWithOthers() {
+        val (a, b) = friends()
+        val id = a.engine.send(b.engine.me, "one")
+        val got = b.waitFor("text") { b.messages(a.engine.me).firstOrNull { it.body == "one" } }
+        a.waitFor("a receipt") { a.engine.store.message(id)!!.status == MessageStatus.DELIVERED }
+        a.engine.react(id, "👍")
+        b.waitFor("reaction") { b.engine.store.message(got.id)!!.reactions.isNotEmpty() }
+        fun receipted() = a.db.query("SELECT count(*) FROM contents c JOIN receipts_in r ON r.content = c.id WHERE c.kind = 'react'") { it.int(0) }.single()
+        Thread.sleep(4000)
+        assertEquals(0, receipted()) // it would show that B is there
+        a.engine.send(b.engine.me, "two")
+        a.waitFor("both") { receipted() == 1 }
     }
 }

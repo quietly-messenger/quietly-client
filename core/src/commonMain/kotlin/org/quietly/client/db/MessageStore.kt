@@ -118,6 +118,17 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     /** Everything from [from] to the newest message, oldest first. */
     fun since(chat: String, from: Long): List<Message> = load("WHERE m.chat = ? AND m.id >= ? ORDER BY m.id", chat, from)
 
+    /** The [limit] messages after [after], oldest first. */
+    fun next(chat: String, after: Long, limit: Int = PAGE): List<Message> = load("WHERE m.chat = ? AND m.id > ? ORDER BY m.id LIMIT ?", chat, after, limit)
+
+    /** Everything from [from] to [to], both included, oldest first. */
+    fun between(chat: String, from: Long, to: Long): List<Message> = load("WHERE m.chat = ? AND m.id BETWEEN ? AND ? ORDER BY m.id", chat, from, to)
+
+    /** The first message of the other person after [after]. */
+    fun firstUnread(chat: String, after: Long): Long? = db.query(
+        "SELECT min(id) FROM messages WHERE chat = ? AND sender = chat AND id > ? AND deleted = 0 AND kind <= ${MessageKind.UNDECRYPTABLE.ordinal}", chat, after,
+    ) { it.longOrNull(0) }.single()
+
     fun message(ref: MessageRef): Message? = load("WHERE m.sender = ? AND m.msg_id = ?", ref.sender, ref.id).firstOrNull()
 
     fun message(id: Long): Message? = messagesById(listOf(id)).firstOrNull()

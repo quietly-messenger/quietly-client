@@ -62,7 +62,8 @@ class Shot(val phone: Boolean, val english: Boolean, val dark: Boolean, width: I
         override suspend fun pick(source: PickSource) = emptyList<Pick>()
         override suspend fun scanQr(title: String): String? = null
     }
-    val ui = AppUi(core, host, Look(if (dark) ThemeChoice.DARK else ThemeChoice.LIGHT, scale, english), scope)
+    private val look = Look(if (dark) ThemeChoice.DARK else ThemeChoice.LIGHT, scale, english)
+    val ui = AppUi(core, host, look, scope, fresh = look)
     private val bars = if (phone) Bars(40.dp, 20.dp) else Bars()
     private val scene = ImageComposeScene(width, height, Density(1f), queue) {
         CompositionLocalProvider(LocalMotion provides false) { Box { QuietlyApp(ui, bars, now = DEMO_NOW) } }
@@ -142,7 +143,10 @@ object Screens {
         settle(3)
     }
 
-    private fun Shot.picks(vararg names: String) = names.map { n -> Pick("$n.webp", true) { runBlocking { Res.readBytes("files/$n.webp") } } }
+    private fun Shot.picks(vararg names: String) = names.map { n -> Pick("$n.webp", true) { take ->
+        take(runBlocking { Res.readBytes("files/$n.webp") })
+        true
+    } }
 
     private fun Shot.preview(asFile: Boolean = false) {
         core.asFile = asFile

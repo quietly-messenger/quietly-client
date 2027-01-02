@@ -38,7 +38,10 @@ internal class Contents(
         if (person.state == ContactState.REQUEST && c.type !in FROM_STRANGERS) return
         when (c.type) {
             Kind.TEXT, Kind.MEDIA -> message(user, c, serverTs, unconfirmed = false)
-            Kind.REACT, Kind.EDIT, Kind.DEL -> change(user, c, serverTs)
+            Kind.REACT, Kind.EDIT, Kind.DEL -> {
+                change(user, c, serverTs)
+                if (person.state == ContactState.ACCEPTED && c.id != null) owe(user, c.id, quiet = true)
+            }
             Kind.RECEIPT -> receipt(user, device, c)
             Kind.HELLO -> {
                 val token = c.bytes("tok", 32)
@@ -95,8 +98,13 @@ internal class Contents(
     /** The sender's clock, unless it is ahead of the server's. */
     private fun time(ts: Long, serverTs: Long) = if (ts <= 0 || ts > serverTs + 5 * MINUTE) serverTs else ts
 
-    private fun owe(user: String, id: String) {
-        db.execute("INSERT OR IGNORE INTO receipts_out (user_id, msg_id, due) VALUES (?, ?, ?)", user, id, now() + random.nextLong(Rules.RECEIPT_DELAY))
+    /**
+     * [quiet] is for what nobody sees arriving. Its receipt goes with the next one for a text, or after hours: an answer
+     * to a silent reaction would tell a contact that this phone is on.
+     */
+    private fun owe(user: String, id: String, quiet: Boolean = false) {
+        val wait = random.nextLong(if (quiet) Rules.QUIET_RECEIPT_DELAY else Rules.RECEIPT_DELAY)
+        db.execute("INSERT OR IGNORE INTO receipts_out (user_id, msg_id, due, quiet) VALUES (?, ?, ?, ?)", user, id, now() + wait, quiet)
     }
 
     /** After accepting a request: everything that came so far gets its receipt. */
@@ -162,8 +170,8 @@ internal class Contents(
     private fun receipt(user: String, device: Int, c: Incoming) {
         if (c.text("k") != "dlv") return
         for (id in c.texts("ids").take(Limits.RECEIPT_IDS)) {
-            val rows = db.query("SELECT id, message FROM contents WHERE user_id = ? AND msg_id = ? AND kind IN ('${Kind.TEXT}', '${Kind.MEDIA}')", user, id) { it.long(0) to it.isNull(1) }
-            for ((content, _) in rows) db.execute("INSERT OR IGNORE INTO receipts_in (content, device_id) VALUES (?, ?)", content, device)
+            val rows = db.query("SELECT id, kind FROM contents WHERE user_id = ? AND msg_id = ?", user, id) { it.long(0) to it.text(1) }
+            for ((content, kind) in rows) if (kind != Kind.HELLO && Kind.repeats(kind)) db.execute("INSERT OR IGNORE INTO receipts_in (content, device_id) VALUES (?, ?)", content, device)
             val m = store.message(MessageRef(account.userId!!, id)) ?: continue
             if (m.chat == user) store.advance(m.id, MessageStatus.DELIVERED)
         }
@@ -171,26 +179,26 @@ internal class Contents(
 
     /** Receipts that are due, in batches, each as content of its own. Returns when the next ones are. */
     fun sendReceipts(): Long? = db.transaction {
-        val due = db.query("SELECT user_id, msg_id FROM receipts_out WHERE due <= ? ORDER BY due", now()) { it.text(0) to it.text(1) }
-        for ((user, pairs) in due.groupBy { it.first }) {
+        for (user in db.query("SELECT DISTINCT user_id FROM receipts_out WHERE due <= ?", now()) { it.text(0) }) {
+            val ids = db.query("SELECT msg_id FROM receipts_out WHERE user_id = ? AND (due <= ? OR quiet = 1) ORDER BY quiet, due", user, now()) { it.text(0) }
             val person = people.find(user)
             if (person?.state == ContactState.ACCEPTED && !person.stopped) {
-                for (ids in pairs.map { it.second }.chunked(Limits.RECEIPT_IDS)) {
+                for (part in ids.chunked(Limits.RECEIPT_IDS)) {
                     val body = buildJsonObject {
                         put("k", "dlv")
-                        put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                        put("ids", kotlinx.serialization.json.JsonArray(part.map { kotlinx.serialization.json.JsonPrimitive(it) }))
                     }
                     ledger.addContent(user, Kind.RECEIPT, newId(crypto), body.toString(), now(), now())
                 }
             }
-            db.execute("DELETE FROM receipts_out WHERE user_id = ? AND due <= ?", user, now())
+            db.execute("DELETE FROM receipts_out WHERE user_id = ? AND (due <= ? OR quiet = 1)", user, now())
         }
         db.query("SELECT min(due) FROM receipts_out") { if (it.isNull(0)) null else it.long(0) }.single()
     }
 
     /** Many receipts at once would show when the phone was unlocked, so they are spread. */
     fun spreadReceipts() {
-        val many = db.query("SELECT user_id, msg_id FROM receipts_out") { it.text(0) to it.text(1) }
+        val many = db.query("SELECT user_id, msg_id FROM receipts_out WHERE quiet = 0") { it.text(0) to it.text(1) }
         if (many.size <= FEW) return
         for ((user, ids) in many.groupBy { it.first }) {
             val at = now() + random.nextLong(Rules.RECEIPT_SPREAD)

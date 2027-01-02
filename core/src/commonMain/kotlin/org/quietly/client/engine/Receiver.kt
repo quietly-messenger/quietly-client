@@ -1,6 +1,5 @@
 package org.quietly.client.engine
 
-import kotlinx.serialization.json.buildJsonObject
 import org.quietly.client.api.ApiException
 import org.quietly.client.api.EnvelopeJson
 import org.quietly.client.api.Server
@@ -107,6 +106,7 @@ internal class Receiver(
         val envelope = try {
             crypto.openEnvelope(account.self!!, e.sealed)
         } catch (x: CryptoException) {
+            if (x.ownFault) throw x // not acknowledged: the message is good, and this device is not
             return done(e, sha)
         }
         val user = Encoding.bytesToUuid(envelope.userId)
@@ -118,6 +118,7 @@ internal class Receiver(
             val opened = try {
                 crypto.open(account.self!!, session.blob, envelope.inner, now())
             } catch (x: CryptoException) {
+                if (x.ownFault && (x.code != CryptoException.STORED_DAMAGED || crypto.isSession(session.blob))) throw x
                 failed(user, envelope.deviceId, session, x.code)
                 return done(e, sha)
             }
@@ -154,6 +155,7 @@ internal class Receiver(
         val opened = try {
             crypto.respond(account.self!!, peer, envelope.inner, initial.signedPrekeyId to spk.second, oneTime?.let { initial.oneTimeId to it }, now())
         } catch (x: CryptoException) {
+            if (x.ownFault) throw x
             return done(e, sha)
         }
         db.execute("INSERT INTO replays (replay, manifest) VALUES (?, ?)", initial.replayId, spk.first)
@@ -201,12 +203,12 @@ internal class Receiver(
         if (info.confirmed) {
             ledger.set(device, "bad_row", 0)
             ledger.set(device, "confirmed_once", true)
+            ledger.set(device, "waiting_since", 0)
             ledger.set(device, "starts", 0)
             if (info.generation > device.generation) ledger.set(device, "generation", info.generation)
             release(user, device.id, info.tag, sessionId)
         }
 
-        var holding = false
         if (content != null) {
             val session = ledger.session(sessionId)!!
             if (content.recovery && envelope.type == FIRST && session.rs == 0) ledger.setSession(sessionId, "rs", 1)
@@ -214,18 +216,20 @@ internal class Receiver(
                 obeyStartOver(user, device.id, sessionId)
                 handle(user, device.id, content, e.serverTs)
             } else if (wasConfirmed || content.type in Contents.NEEDS_CONFIRMATION || content.type.startsWith("sync.")) {
-                holding = true
                 ledger.hold(user, device.id, info.tag, opened.content, e.serverTs, now())
                 if (content.type == Kind.HELLO) content.bytes("tok", 32)?.let { ledger.setSession(sessionId, "held_token", it) }
             } else {
                 handle(user, device.id, content, e.serverTs)
             }
         }
-        if (!holding) holding = db.query("SELECT 1 FROM held WHERE user_id = ? AND device_id = ? AND tag = ? LIMIT 1", user, device.id, info.tag) { true }.isNotEmpty()
-
         val (all, _) = ledger.choose(user, device.id, sessionId, now())
-        val at = all.indexOfFirst { it.id == sessionId }
-        if (at >= 0 && accepted && crypto.answerDue(all.map { it.info.raw }, at, envelope.type, holding)) oweAnswer(user, device, all[at])
+        val session = all.firstOrNull { it.id == sessionId }
+        if (session != null && accepted && ledger.answerDue(session, device, all, envelope.type)) {
+            // An empty message, so that the other side knows that this session works. The [Sender] writes it.
+            val gap = if (info.initiator) MINUTE else HOUR
+            ledger.setSession(sessionId, "answer_at", maxOf(now(), session.ackedAt + gap))
+            ledger.setSession(sessionId, "answers", 0)
+        }
 
         // Written to us with the intro token although we are contacts: our own token did not arrive there.
         if (accepted && !own && e.tier == "intro" && e.serverTs > device.helloAt && now() - device.helloAt > DAY) {
@@ -233,19 +237,6 @@ internal class Receiver(
             ledger.set(device, "hello_due", now())
         }
         ledger.check(user, device.id, now())
-    }
-
-    /** An empty answer, so that the other side knows that this session works (§5.5). Waits like a receipt does. */
-    private fun oweAnswer(user: String, device: Device, session: StoredSession) {
-        val gap = if (session.info.initiator) MINUTE else HOUR
-        if (now() - session.ackedAt < gap) return
-        val today = db.query("SELECT count(*) FROM contents WHERE user_id = ? AND device_id = ? AND kind = ? AND created_at > ?", user, device.id, Kind.ACK, now() - DAY) { it.int(0) }.single()
-        if (today >= Rules.ACKS_PER_DAY) return
-        ledger.setSession(session.id, "acked_at", now())
-        ledger.addContent(
-            user, Kind.ACK, newId(crypto), buildJsonObject { }.toString(), now(), now(),
-            device = device.id, session = session.id, due = now() + random.nextLong(Rules.RECEIPT_DELAY),
-        )
     }
 
     /** What waited for this session to be confirmed. */
@@ -284,6 +275,8 @@ internal class Receiver(
         for (other in ledger.sessions(user, device)) {
             if (other.id != sessionId && other.firstSeq != null && other.firstSeq < s.createdSeq) ledger.saveSession(other.id, crypto.markSetAside(other.blob))
         }
+        // It may have gone back to an older copy of its data, which knows nothing of what we sent in our own starts.
+        ledger.forgetUnconfirmed(user, device)
     }
 
     private fun handle(user: String, device: Int, content: Incoming, serverTs: Long) {

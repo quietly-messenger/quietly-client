@@ -11,6 +11,9 @@ interface CryptoLibrary {
 
 /** [code] is a return code of `ffi/V2.md`. */
 class CryptoException(val code: Int, what: String) : Exception("$what: $code") {
+    /** Not the message is bad but this device: its own keys are damaged, or the library failed. */
+    val ownFault: Boolean get() = code == STORED_DAMAGED || code == -1 || code == -3
+
     companion object {
         const val MALFORMED = -10
         const val SIGNATURE = -11
@@ -228,12 +231,23 @@ class Crypto(private val library: CryptoLibrary) {
             bytes(self).bytes(peer).bytes(envelope).u32(signedPrekey.first).bytes(signedPrekey.second).u32(oneTime?.first ?: 0).bytes(oneTime?.second).u64(nowMs)
         }) { Opened(bytes(), session()) }
 
+    /** False if the stored session itself is unreadable, and not the keys of this device. */
+    fun isSession(session: ByteArray): Boolean = try {
+        call("session_info", write = { bytes(session) }) { bytes() }
+        true
+    } catch (e: CryptoException) {
+        false
+    }
+
     fun markSetAside(session: ByteArray): Session = call("session_mark", 32768, { bytes(session).u8(1) }) { session() }
     fun markReceiveOnly(session: ByteArray): Session = call("session_mark", 32768, { bytes(session).u8(2) }) { session() }
 
-    /** [infos] are all sessions with one device, [processing] the one whose message is being handled. */
-    fun choose(infos: List<ByteArray>, processing: Int?, nowMs: Long): Choice =
-        call("session_choose", write = { list(infos) { bytes(it) }.u32(processing?.toLong() ?: NONE).u64(nowMs) }) {
+    /**
+     * [infos] are all sessions with one device, [processing] the one whose message is being handled. [everConfirmed] and
+     * [waitingSince] are kept for the device, because its sessions come and go.
+     */
+    fun choose(infos: List<ByteArray>, everConfirmed: Boolean, waitingSince: Long, processing: Int?, nowMs: Long): Choice =
+        call("session_choose", write = { list(infos) { bytes(it) }.flag(everConfirmed).u64(waitingSince).u32(processing?.toLong() ?: NONE).u64(nowMs) }) {
             Choice(u32().takeIf { it != NONE }?.toInt(), list { u32().toInt() })
         }
 

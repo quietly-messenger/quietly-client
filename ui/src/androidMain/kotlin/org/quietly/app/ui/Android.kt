@@ -32,8 +32,7 @@ import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import org.quietly.app.core.Pick
-
-private const val MAX_FILE = 100L * 1024 * 1024
+import java.io.IOException
 
 /** Pickers, clipboard and vibration of a phone. Create it in `onCreate`, before the activity starts. */
 abstract class AndroidHost(private val activity: ComponentActivity) : Host {
@@ -73,20 +72,14 @@ abstract class AndroidHost(private val activity: ComponentActivity) : Host {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: uri.lastPathSegment ?: "file"
         val image = resolver.getType(uri)?.startsWith("image/") ?: false
-        return Pick(name, image) {
-            runCatching {
-                resolver.openInputStream(uri)?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val part = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(part)
-                        if (n < 0) break
-                        out.write(part, 0, n)
-                        if (out.size() > MAX_FILE) return@use null
-                    }
-                    out.toByteArray()
-                }
-            }.getOrNull()
+        return Pick(name, image) { take ->
+            try {
+                resolver.openInputStream(uri)?.use { it.pieces(take) } != null
+            } catch (e: IOException) {
+                false
+            } catch (e: SecurityException) {
+                false // the other app took its permission back
+            }
         }
     }
 

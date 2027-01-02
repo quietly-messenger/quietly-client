@@ -1,0 +1,8 @@
+words-uk.txt and words-en.txt: the 7776 most frequent words of 4 to 8 (English: 4 to 7) letters that are also in
+the spelling dictionary of the language, without words that nobody wants to see in a passphrase.
+
+Order of frequency: wordfreq 3.1.1 by Robyn Speer, data under CC BY-SA 4.0, https://github.com/rspeer/wordfreq
+Ukrainian dictionary: dictionary-uk 4.0.0, GPL-3.0, https://github.com/wooorm/dictionaries
+English dictionary: dictionary-en 4.0.0, SCOWL licence, https://github.com/wooorm/dictionaries
+
+The two lists are available under the GPL, version 3.

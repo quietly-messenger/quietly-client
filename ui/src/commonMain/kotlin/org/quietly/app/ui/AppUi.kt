@@ -23,6 +23,7 @@ enum class Pane { LIST, CHAT, SIDE, SOLO }
 
 sealed class Route(val pane: Pane) {
     data object Starting : Route(Pane.SOLO)
+    data object Damaged : Route(Pane.SOLO)
     data object Chats : Route(Pane.LIST)
     data object Requests : Route(Pane.LIST)
     data class Search(val query: String = "", val kind: SearchKind = SearchKind.ALL) : Route(Pane.LIST)
@@ -137,7 +138,15 @@ interface Host {
 enum class PickSource { PHOTOS, CAMERA, FILE }
 
 @Stable
-class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineScope, private val first: Route? = null) {
+class AppUi(
+    val core: AppCore,
+    val host: Host,
+    look: Look,
+    val scope: CoroutineScope,
+    private val first: Route? = null,
+    /** How it looks on a new installation, and after everything was erased. */
+    private val fresh: Look = Look(),
+) {
     val stack = mutableStateListOf(Page(first ?: Route.Starting))
     var overlay by mutableStateOf<Overlay?>(null)
         private set
@@ -160,16 +169,19 @@ class AppUi(val core: AppCore, val host: Host, look: Look, val scope: CoroutineS
     val chat: Page? get() = stack.lastOrNull { it.route is Route.Chat }
 
     fun start() = scope.launch {
+        launch { core.failures.collect { say(explain(it)) } }
         core.stage.collect { stage ->
             if (stage !is Stage.Open) rememberChat()
             when (stage) {
                 Stage.Starting -> reset(Route.Starting)
                 Stage.Welcome -> {
                     resume = emptyList()
+                    look = fresh
                     reset(Route.Welcome)
                 }
                 is Stage.NeedPassphrase -> reset(Route.Phrase(if (stage.afterWrongPins) PhraseStep.AFTER_FIVE else PhraseStep.START) {})
                 Stage.Locked -> reset(Route.Lock)
+                Stage.Damaged -> reset(Route.Damaged)
                 is Stage.Open -> {
                     val next = afterOpen
                     afterOpen = null

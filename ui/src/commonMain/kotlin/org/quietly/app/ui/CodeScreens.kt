@@ -178,6 +178,7 @@ fun RecoveryScreen(ui: AppUi) {
                 Para(whereFrom(ui))
                 if (!security.codeSaved) Button(s.codeWritten, { ui.push(Route.Code(CodeStep.CHECK)) }, look = ButtonLook.PRIMARY)
             }
+            if (!ui.core.linking) return@Scroll
             Line()
             SettingRow(Icons.Refresh, s.replaceCode, s.replaceCodeHint, onClick = {
                 ui.ask(s.replaceAsk, s.replaceText, s.replace) {

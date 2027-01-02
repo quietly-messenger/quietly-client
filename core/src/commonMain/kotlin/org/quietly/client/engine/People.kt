@@ -112,6 +112,16 @@ internal class People(private val ledger: Ledger, private val store: MessageStor
 
     /** A newer contact token from a "hello". */
     fun token(user: String, token: ByteArray, version: Long) {
+        val first = db.query(
+            """
+            SELECT 1 FROM contacts c WHERE c.user_id = ? AND c.token_ver = 0 AND c.state = ${ContactState.ACCEPTED.ordinal}
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.chat = c.user_id)
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = c.user_id AND (m.sender = m.chat OR m.kind = ${MessageKind.ACCEPTED.ordinal}))
+            """,
+            user,
+        ) { true }.isNotEmpty()
+        if (first) note(user, MessageKind.ACCEPTED, null)
         db.execute("UPDATE contacts SET token = ?, token_ver = ? WHERE user_id = ? AND (token_ver < ? OR (token IS NULL AND token_ver = ?))", token, version, user, version, version)
+        store.changed(user)
     }
 }

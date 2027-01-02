@@ -24,7 +24,7 @@ data class Contact(
     val displayName: String get() = name ?: username
 }
 
-enum class MessageKind { TEXT, MEDIA, UNSUPPORTED, UNDECRYPTABLE, KEYS_CHANGED, KEYS_ACCEPTED, VERIFIED, DEVICE_ADDED }
+enum class MessageKind { TEXT, MEDIA, UNSUPPORTED, UNDECRYPTABLE, KEYS_CHANGED, KEYS_ACCEPTED, VERIFIED, DEVICE_ADDED, ACCEPTED }
 
 /** Order matters: a status only ever moves forward, apart from FAILED. */
 enum class MessageStatus { NONE, FAILED, SENDING, SENT, DELIVERED }

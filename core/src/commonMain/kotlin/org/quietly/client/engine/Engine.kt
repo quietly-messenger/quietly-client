@@ -40,6 +40,9 @@ enum class Trouble { KEY_CHANGED, REMOVED }
 class Found internal constructor(internal val checked: Checked) {
     val userId: String get() = checked.answer.userId
     val username: String get() = checked.verified.list.username
+
+    /** Of the account key, as a contact code carries it. */
+    val fingerprint: ByteArray get() = checked.verified.fingerprint
 }
 
 /**
@@ -64,6 +67,7 @@ class Engine(
     private val media = Media(ledger, store, people, crypto, server, vault, now) { wake.trySend(Unit) }
     private val contents = Contents(ledger, store, account, people, crypto, now, random, media)
     private val upkeep = Upkeep(ledger, account, crypto, server, now, random)
+    private val entrance = Entrance(crypto, now, random)
     private val receiver = Receiver(ledger, store, account, people, contents, crypto, server, now, random)
 
     @kotlin.concurrent.Volatile
@@ -139,6 +143,18 @@ class Engine(
     /** One connection: what has to come before sending, then everything side by side until something breaks. */
     private suspend fun connect(opened: () -> Unit) {
         introBits = server.info().limits.introPowBits
+        if (account.unanswered == Account.RESET) {
+            try {
+                entrance.finishReset(db, server)
+            } catch (e: ApiException) {
+                // Somebody else was faster with the old code, and these keys are worth nothing.
+                if (e.status in 400..499 && e.code != "rate_limited") {
+                    account.alarm = 1
+                    _trouble.value = trouble()
+                }
+                throw e
+            }
+        }
         upkeep.checkCounter()
         coroutineScope {
             val inbox = Channel<EnvelopeJson?>(Channel.UNLIMITED)
@@ -299,6 +315,18 @@ class Engine(
         files.forEach(vault::delete)
     }
 
+    /** Removes all messages of a chat from this device. What was still on its way is not sent any more. */
+    fun clear(chat: String) {
+        val files = db.transaction {
+            db.execute("DELETE FROM contents WHERE user_id = ? AND message IS NOT NULL AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.content = contents.id AND d.accepted = 1)", chat)
+            store.clearChat(chat)
+        }
+        files.forEach(vault::delete)
+    }
+
+    /** Removes for good what was deleted only here. */
+    fun purge() = store.purgeHidden().forEach(vault::delete)
+
     /** After a contact's account key changed: writing goes on with the new one. */
     fun acceptKeys(chat: String) {
         db.transaction {
@@ -322,6 +350,10 @@ class Engine(
         }
         ring()
     }
+
+    /** For the code that friends scan to add and verify this account in one step. */
+    fun fingerprint(): ByteArray = myFingerprint()
+    fun hasFingerprint(chat: String, fingerprint: ByteArray): Boolean = people.fingerprint(chat)?.contentEquals(fingerprint) == true
 
     private fun myFingerprint() = crypto.fingerprint(Encoding.uuidToBytes(me), account.aik!!)
 
@@ -360,7 +392,7 @@ class Engine(
 
     /** Photos are ready to be seen by others: this encrypts what it gets. Blocks until everything is on the disk. */
     fun send(chat: String, parcels: List<Parcel>, caption: String?, replyTo: Long? = null): Long {
-        require(parcels.size in 1..Media.MAX && parcels.all { it.size in 1..Media.MAX_SIZE }) { "too many files, or one is too large" }
+        require(parcels.size in 1..Media.MAX && parcels.all { it.size > 0 && crypto.objectSize(it.size) <= Media.MAX_SIZE }) { "too many files, or one is too large" }
         require(caption == null || textFits(caption)) { "the text is too long" }
         val id = newId(crypto)
         val made = ArrayList<Attachment>()

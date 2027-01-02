@@ -406,15 +406,15 @@ internal class Media(
         private const val SILENCE = 60_000L
         private val MIME = Regex("^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$")
         private val BACK_OFF = longArrayOf(5_000, 30_000, 2 * MINUTE, 10 * MINUTE, HOUR, 6 * HOUR)
-
-        /** A name without a path and without characters that disguise it, no longer than 255 bytes. */
-        fun fileName(name: String): String {
-            val plain = sanitizeForDisplay(name, keepNewlines = false).map { if (it in "/\\:*?\"<>|") '_' else it }.joinToString("").trim(' ', '.').ifEmpty { "file" }
-            if (plain.encodeToByteArray().size <= 255) return plain
-            val end = plain.substringAfterLast('.', "").take(16).let { if (it.isEmpty() || it.encodeToByteArray().size > 32) "" else ".$it" }
-            var n = plain.length
-            while ((take(plain, n) + end).encodeToByteArray().size > 255) n--
-            return take(plain, n) + end
-        }
     }
+}
+
+/** A name without a path and without characters that disguise it, no longer than 255 bytes. */
+fun fileName(name: String): String {
+    val plain = sanitizeForDisplay(name, keepNewlines = false).map { if (it in "/\\:*?\"<>|") '_' else it }.joinToString("").trim(' ', '.').ifEmpty { "file" }
+    if (plain.encodeToByteArray().size <= 255) return plain
+    val end = plain.substringAfterLast('.', "").take(16).let { if (it.isEmpty() || it.encodeToByteArray().size > 32) "" else ".$it" }
+    var n = plain.length
+    while ((take(plain, n) + end).encodeToByteArray().size > 255) n--
+    return take(plain, n) + end
 }

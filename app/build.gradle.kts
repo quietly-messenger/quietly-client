@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 val quietlyDev = providers.gradleProperty("quietlyDev").isPresent
@@ -24,19 +25,21 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(project(":core"))
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.material3)
-            implementation(compose.ui)
+            implementation(project(":ui"))
             implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.kotlinx.serialization.json)
+            implementation(libs.zxing.core)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
-        androidMain.dependencies {
-            implementation(libs.androidx.activity.compose)
+        // Everything between the screens and the protocol is the same on phones and computers.
+        androidMain {
+            kotlin.srcDir("src/jvmCommon/kotlin")
+            dependencies { implementation(libs.androidx.activity.compose) }
         }
         val desktopMain by getting {
+            kotlin.srcDir("src/jvmCommon/kotlin")
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
@@ -117,4 +120,10 @@ tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach { classpa
 
 tasks.matching { it.name == "run" || it.name.startsWith("package") || it.name.startsWith("createDistributable") }.configureEach {
     dependsOn(":core:buildCryptoNative")
+}
+
+// The tests exercise the real quietly-crypto library. Those with a server need QUIETLY_TEST_SERVER.
+tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    dependsOn(":core:buildCryptoNative")
+    systemProperty("jna.library.path", rootProject.layout.projectDirectory.dir("native/build").asFile.absolutePath)
 }

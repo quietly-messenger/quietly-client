@@ -7,6 +7,9 @@ import org.quietly.client.api.AddressRule
  * (with `adb reverse`), the emulator's host, or a private address on the local network.
  */
 internal object BuildVariant {
+    /** The test server on the computer, after `adb reverse tcp:8080 tcp:8080`. */
+    const val defaultServer = "http://localhost:8080"
+
     val addressRule = AddressRule { host ->
         host == "localhost" || host == "::1" || isLinkLocalV6(host) || isLocalV4(host)
     }

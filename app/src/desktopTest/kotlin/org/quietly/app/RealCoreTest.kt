@@ -20,11 +20,27 @@ import org.quietly.app.core.Stage
 import org.quietly.client.api.AddressRule
 import org.quietly.client.crypto.JnaLibrary
 import org.quietly.client.lock.Stretch
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.math.BigInteger
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.io.path.exists
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -42,7 +58,13 @@ private val server: String? = System.getenv("QUIETLY_TEST_SERVER")
 private val weak = Stretch(16 * 1024, 1, 1)
 private val crypto by lazy { JnaLibrary.load() }
 
-private class TestDevice(folder: Path) : DesktopDevice(folder) {
+private class TestDevice(folder: Path, override val phone: Boolean = false) : DesktopDevice(folder) {
+    var pushKey: String? = null
+    override fun hasPush() = true
+    override fun startPush(key: String?) {
+        pushKey = key
+    }
+
     override val addressRule = AddressRule { true }
     var saved: ByteArray? = null
     val notified = AtomicInteger()
@@ -54,8 +76,8 @@ private class TestDevice(folder: Path) : DesktopDevice(folder) {
 }
 
 /** The whole app without its windows: everything the screens can ask for, on a real server. */
-private class Person(val name: String, val folder: Path = Files.createTempDirectory("quietly-app").resolve("data")) {
-    val device = TestDevice(folder)
+private class Person(val name: String, val folder: Path = Files.createTempDirectory("quietly-app").resolve("data"), phone: Boolean = false) {
+    val device = TestDevice(folder, phone)
     val core = RealCore(device, crypto, weak, weak).also { it.start() }
 
     fun <T> waitFor(what: String, seconds: Int = 20, f: () -> T?): T = runBlocking {
@@ -304,6 +326,100 @@ class RealCoreTest {
         assertEquals(Answer.Ok(Unit), c.core.deleteAccount())
         assertEquals(Stage.Welcome, c.core.stage.value)
         assertEquals(Answer.No(Problem.NOT_FOUND), a.core.findUser(c.name))
+    }
+
+    /** An app like ntfy: gives out an address, and hands over what arrives there, decrypted as RFC 8291 says. */
+    private class Distributor(val onMessage: (ByteArray) -> Unit) : AutoCloseable {
+        private val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        private val auth = ByteArray(16) { it.toByte() }
+        private val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/up") { x ->
+                val body = x.requestBody.readBytes()
+                x.sendResponseHeaders(201, -1)
+                x.close()
+                onMessage(open(body))
+            }
+            start()
+        }
+        val url = "http://127.0.0.1:${http.address.port}/up"
+        private val public = point(keys.public as ECPublicKey)
+        val p256dh: String = b64(public)
+        val secret: String = b64(auth)
+        private fun b64(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+        private fun fixed(n: BigInteger) = n.toByteArray().let { if (it.size > 32) it.copyOfRange(it.size - 32, it.size) else ByteArray(32 - it.size) + it }
+        private fun point(k: ECPublicKey) = byteArrayOf(4) + fixed(k.w.affineX) + fixed(k.w.affineY)
+        private fun hmac(key: ByteArray, data: ByteArray) = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(key, "HmacSHA256"))
+            doFinal(data)
+        }
+
+        private fun open(body: ByteArray): ByteArray {
+            val salt = body.copyOf(16)
+            val theirs = body.copyOfRange(21, 21 + body[20])
+            val spec = ECPublicKeySpec(ECPoint(BigInteger(1, theirs.copyOfRange(1, 33)), BigInteger(1, theirs.copyOfRange(33, 65))), (keys.public as ECPublicKey).params)
+            val shared = KeyAgreement.getInstance("ECDH").run {
+                init(keys.private)
+                doPhase(KeyFactory.getInstance("EC").generatePublic(spec), true)
+                generateSecret()
+            }
+            val one = byteArrayOf(1)
+            val ikm = hmac(hmac(auth, shared), "WebPush: info\u0000".toByteArray() + public + theirs + one)
+            val prk = hmac(salt, ikm)
+            val key = hmac(prk, "Content-Encoding: aes128gcm\u0000".toByteArray() + one).copyOf(16)
+            val nonce = hmac(prk, "Content-Encoding: nonce\u0000".toByteArray() + one).copyOf(12)
+            val plain = Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                doFinal(body, 21 + body[20], body.size - 21 - body[20])
+            }
+            return plain.copyOf(plain.indexOfLast { it != 0.toByte() }) // without the padding and its mark
+        }
+
+        override fun close() = http.stop(0)
+    }
+
+    @Test
+    fun aPhoneIsWokenThroughAPushAppOnceThatHasProvedToWork() = runBlocking<Unit> {
+        val a = person("olena")
+        val b = Person(Person.name("denys"), phone = true).register().also(people::add)
+        assertTrue(b.core.waking.ownConnection)
+        b.core.setPush(true)
+        b.waitFor("the key of the server") { b.device.pushKey }
+        assertTrue(b.core.waking.ownConnection) // until the other way works
+        Distributor(b.core.waking::message).use { d ->
+            b.core.waking.endpoint(d.url, d.p256dh, d.secret)
+            b.waitFor("the activation") { !b.core.waking.ownConnection }
+            b.core.visible = false
+            b.core.lock.lockNow()
+            b.waitFor("the lock") { b.core.stage.value == Stage.Locked }
+            val chat = assertIs<Answer.Ok<String>>(a.core.startChat(assertIs<Answer.Ok<org.quietly.app.core.FoundUser>>(a.core.findUser(b.name)).value)).value
+            a.talk(chat).send("привіт", null)
+            b.waitFor("the notification") { b.device.notified.get() == 1 }
+
+            // Back to the own connection.
+            assertEquals(PinAnswer.OK, b.core.lock.unlock(Person.PIN))
+            b.core.setPush(false)
+            assertTrue(b.core.waking.ownConnection)
+            b.core.acceptRequest(b.waitFor("the request") { b.core.chats.value?.firstOrNull { it.request } }.id)
+            a.find(a.talk(chat), "the line that they accepted") { it.note == Note.ACCEPTED }
+            b.waitFor("the server to forget the endpoint") { b.core.session!!.store.setting("push") == "0" }
+            Thread.sleep(1_000) // the server wakes again only after everything was acknowledged
+            b.core.lock.lockNow()
+            b.waitFor("the lock") { b.core.stage.value == Stage.Locked }
+        }
+        val before = b.device.notified.get()
+        val socket = b.core.waking.socket()!!
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { socket.run() }
+        b.waitFor("the own connection") { socket.connected.value }
+        a.talk(a.core.chats.value!!.single().id).send("ти тут?", null)
+        b.waitFor("the notification") { b.device.notified.get() == before + 1 }
+        job.cancel()
+
+        // Nothing that arrives after erasing brings the small file back.
+        b.core.eraseDevice()
+        b.core.waking.endpointLost(retry = true)
+        b.core.waking.message("""{"type":"activate","value":"x"}""".toByteArray())
+        assertFalse(b.folder.exists())
+        assertNull(b.core.waking.socket())
     }
 
     @Test

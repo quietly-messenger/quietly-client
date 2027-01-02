@@ -36,7 +36,18 @@ kotlin {
         // Everything between the screens and the protocol is the same on phones and computers.
         androidMain {
             kotlin.srcDir("src/jvmCommon/kotlin")
-            dependencies { implementation(libs.androidx.activity.compose) }
+            dependencies {
+                implementation(libs.androidx.activity.compose)
+                implementation(libs.androidx.core) // FileProvider
+                implementation(libs.camera.camera2)
+                implementation(libs.camera.lifecycle)
+                implementation(libs.camera.view)
+                implementation(libs.unifiedpush)
+            }
+        }
+        androidInstrumentedTest.dependencies {
+            implementation(libs.androidx.test.runner)
+            implementation(libs.androidx.test.junit)
         }
         val desktopMain by getting {
             kotlin.srcDir("src/jvmCommon/kotlin")
@@ -61,6 +72,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets["main"].jniLibs.srcDir(rootProject.layout.projectDirectory.dir("native/build/android"))
     compileOptions {

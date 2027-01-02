@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A file that the user opens in another app, and the photo that the camera app writes. Both are deleted when Quietly locks. -->
+<paths>
+    <cache-path name="opened" path="opened/" />
+    <cache-path name="camera" path="camera/" />
+</paths>

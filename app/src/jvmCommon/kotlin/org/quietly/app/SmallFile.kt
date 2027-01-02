@@ -21,8 +21,12 @@ class SmallFile(folder: Path, private val device: Device) {
         val wakeToken: ByteArray? = null,
         val push: Boolean = false,
         val pushEndpoint: String? = null,
-        val pushKey: ByteArray? = null,
-        val pushAuth: ByteArray? = null,
+        val pushKey: String? = null,
+        val pushAuth: String? = null,
+        val pushActivation: String? = null,
+        val pushActive: Boolean = false,
+        /** Whether the user was asked for the permission to notify. */
+        val askedToNotify: Boolean = false,
     )
 
     private val path = folder.resolve("small")

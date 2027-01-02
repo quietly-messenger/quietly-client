@@ -92,6 +92,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
             override fun closing() = endSession()
             override fun erased() {
                 small.forget()
+                waking.load()
                 device.erased()
             }
         },
@@ -107,7 +108,8 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     override val chats = MutableStateFlow<List<ChatItem>?>(null)
     override val devices = MutableStateFlow<List<DeviceItem>>(emptyList())
     override val linkedNotice = MutableStateFlow<DeviceItem?>(null)
-    override val push = MutableStateFlow(false)
+    val waking = Waking(this)
+    override val push get() = waking.push
     override val trouble = MutableStateFlow<Trouble?>(null)
     override val plainHttp = MutableStateFlow(false)
     override val failures = MutableSharedFlow<Problem>(extraBufferCapacity = 8)
@@ -126,6 +128,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     /** The look is needed before the first frame, the lock right after it. */
     fun start() {
         small.load()
+        waking.load()
         scope.launch {
             withContext(lockThread) {
                 device.deleteOpenedFiles()
@@ -155,8 +158,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         watch(s)
         s.run()
         stage.value = Stage.Open(Me(engine.username, engine.host, arrived(engine), engine.myDevices().any { it.current && it.primary }))
-        push.value = small.content.push
-        prepareWaking(s)
+        waking.prepare(s)
         device.connectionChanged()
     }
 
@@ -577,32 +579,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     // ---- waking a locked phone ----
 
     override fun setPush(on: Boolean) {
-        small.change(write = true) { copy(push = on) }
-        push.value = on
-        session?.let(::prepareWaking)
-        device.connectionChanged()
-    }
-
-    /** A phone that is locked can only hear "something has arrived" (PROTOCOL.md §14.3). The server has to know the token before. */
-    private fun prepareWaking(s: Session) {
-        if (!device.phone) return
-        val token = small.content.wakeToken ?: crypto.random(32)
-        small.change(write = true) { copy(server = s.server.url.origin, wakeToken = token) }
-        s.scope.launch {
-            val hash = crypto.sha256(token)
-            s.engine.connection.collectLatest {
-                if (it == Connection.ONLINE && s.store.setting(WAKE) != hash.contentToString()) {
-                    try {
-                        s.engine.registerWake(hash)
-                        s.store.setSetting(WAKE, hash.contentToString())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        // The next connection tries again.
-                    }
-                }
-            }
-        }
+        if (on && !device.hasPush()) failures.tryEmit(Problem.NO_PUSH_APP) else waking.choose(on)
     }
 
     internal companion object {
@@ -613,6 +590,5 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         /** Encrypted and padded, as the server counts it. */
         const val FILE_BYTES = 100L * 1024 * 1024
         const val UNDO = 8_000L
-        const val WAKE = "wake"
     }
 }

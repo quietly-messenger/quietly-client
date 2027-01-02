@@ -19,9 +19,12 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readRemaining
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.readByteArray
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -182,6 +185,18 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
                     }
                 } finally {
                     pings.cancel()
+                    // Without this the server can take a locked phone for a connected one for a minute and a half,
+                    // and would hand messages to nobody instead of waking it.
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(CLOSE_MS) {
+                            try {
+                                outgoing.send(Frame.Close())
+                                flush()
+                            } catch (e: Exception) {
+                                // It is closed already.
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -297,6 +312,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
         private const val MAX_ANSWER = 8 * 1024 * 1024
         private const val FETCH = 100
         private const val PING_MS = 30_000L
+        private const val CLOSE_MS = 500L
         private const val TOKEN = "X-Quietly-Delivery-Token"
         private const val OBJECT = "X-Quietly-Object"
 

@@ -100,7 +100,21 @@ fun NotificationsScreen(ui: AppUi) {
         if (ui.host.phone) {
             SettingRow(Icons.Notifications, s.sound, s.soundHint, onClick = ui.host::openNotificationSettings) { Ico(Icons.OpenInNew, 20.dp, Q.c.ink2) }
             SettingRow(Icons.Dns, s.delivery, if (push) "UnifiedPush" else s.ownConnectionLong, onClick = { ui.chooseDelivery(push) })
+            if (!push && ui.host.restricted) SettingRow(Icons.Warning, s.batteryRow, s.batteryHint, onClick = { ui.askUnrestricted() }) { Ico(Icons.OpenInNew, 20.dp, Q.c.ink2) }
         }
+    }
+}
+
+/** Says why before the system asks. */
+fun AppUi.askUnrestricted() = sheet {
+    SheetTitle(strings.batteryTitle)
+    SheetText(strings.batteryText)
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp)) {
+        Button(strings.allow, {
+            closeOverlay()
+            host.askUnrestricted()
+        }, look = ButtonLook.PRIMARY)
+        Button(strings.later, { closeOverlay() }, look = ButtonLook.PLAIN)
     }
 }
 

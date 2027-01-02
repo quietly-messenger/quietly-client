@@ -380,6 +380,21 @@ class Strings(val english: Boolean) {
         "Працює завжди, бере трохи більше батареї й тримає тихе сповіщення",
         "Always works, uses a little more battery and keeps a silent notification",
     )
+    val noPushApp = t("На телефоні немає застосунку UnifiedPush", "There is no UnifiedPush app on this phone")
+    val waiting = t("Чекає на повідомлення", "Waiting for messages")
+    val connectionChannel = t("З’єднання", "Connection")
+    val messagesChannel = t("Повідомлення", "Messages")
+    val cameraRefused = t("Дозволь доступ до камери в налаштуваннях телефона", "Allow the camera in the phone’s settings")
+    val scanHint = t("Наведи камеру на QR-код", "Point the camera at the QR code")
+    val fingerTitle = t("Розблокувати Quietly", "Unlock Quietly")
+    val batteryTitle = t("Сповіщення без запізнень", "Notifications on time")
+    val batteryText = t(
+        "Android зупиняє з’єднання застосунків, щоб берегти батарею, і повідомлення можуть запізнюватись на години. Дозволь Quietly працювати у фоні без обмежень. Сповіщення й далі показують лише «Нове повідомлення».",
+        "Android stops the connections of apps to save battery, and messages can be hours late. Let Quietly run in the background without limits. Notifications still only ever show “New message”.",
+    )
+    val batteryRow = t("Android може затримувати сповіщення", "Android may delay notifications")
+    val batteryHint = t("Дозволити роботу у фоні без обмежень", "Allow running in the background without limits")
+    val allow = t("Дозволити", "Allow")
     val unifiedPushHint = t(
         "Найощадніше, потрібен окремий застосунок, наприклад ntfy",
         "Saves the most battery, needs a separate app such as ntfy",

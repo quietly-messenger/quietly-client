@@ -133,6 +133,10 @@ interface Host {
     suspend fun scanQr(title: String): String?
     val canScan: Boolean
     suspend fun fingerprint(): Boolean = false
+
+    /** Whether the system may stop the connection of this app in the background to save battery. */
+    val restricted: Boolean get() = false
+    fun askUnrestricted() {}
 }
 
 enum class PickSource { PHOTOS, CAMERA, FILE }
@@ -162,6 +166,12 @@ class AppUi(
 
     /** An invite that opened the app from a link. */
     var invite: Invite? = null
+
+    /** Also while the app is already open. Somebody with an account has no use for an invite. */
+    fun openInvite(i: Invite) {
+        if (top.route == Route.Welcome) push(Route.Account(link = i)) else if (core.stage.value !is Stage.Open) invite = i
+    }
+
     private var resume: List<Route> = emptyList()
     private var toastEnd: Job? = null
 
@@ -304,6 +314,7 @@ class AppUi(
         Problem.VERSION -> strings.serverVersion
         Problem.NOT_SECURE -> strings.addressNotSecure
         Problem.CODE_REPLACED -> strings.codeReplaced
+        Problem.NO_PUSH_APP -> strings.noPushApp
         Problem.BAD_CODE -> strings.notQuietlyCode
         Problem.EXPIRED, Problem.NOT_FOUND, Problem.CODE_OTHER_USER, Problem.OTHER -> strings.failed
     }
@@ -322,7 +333,7 @@ class AppUi(
     /** Leaves nothing to go back to. */
     fun fresh(route: Route) = reset(route)
 
-    private companion object {
+    companion object {
         val ukrainian = Strings(english = false)
         val english = Strings(english = true)
     }

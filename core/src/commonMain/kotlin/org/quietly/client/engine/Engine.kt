@@ -16,6 +16,7 @@ import org.quietly.client.api.ApiException
 import org.quietly.client.api.DeleteAccountJson
 import org.quietly.client.api.EnvelopeJson
 import org.quietly.client.api.Gap
+import org.quietly.client.api.PushJson
 import org.quietly.client.api.Server
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.Encoding
@@ -541,4 +542,14 @@ class Engine(
     }
 
     suspend fun registerWake(hash: ByteArray?) = server.putWake(account.signer(server.host), hash)
+
+    /** Tells the server where this device can be woken, or with no endpoint, that it cannot. True once it is in use (§14.4). */
+    suspend fun registerPush(endpoint: String?, p256dh: String?, auth: String?, activation: String?): Boolean =
+        server.putPush(account.signer(server.host), PushJson(endpoint, p256dh, auth, activation))
+
+    /** The key of the server for the user's distributor. Null if the server does not use UnifiedPush. */
+    suspend fun pushKey(): String? = server.info().vapidKey
+
+    /** False if the server has forgotten the endpoint, because the provider does not know it any more. */
+    suspend fun pushActive(): Boolean = server.accountState(account.signer(server.host), null).pushActive
 }

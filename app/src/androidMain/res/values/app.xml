@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tile">#0B0B0A</color>
+    <style name="Quietly" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tile</item>
+    </style>
+</resources>

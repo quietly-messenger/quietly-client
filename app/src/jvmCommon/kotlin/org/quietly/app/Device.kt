@@ -52,6 +52,13 @@ interface Device {
     /** The app was opened, locked or erased, or its connection settings changed. */
     fun connectionChanged() {}
 
+    /** Whether there is an app that receives push messages for others (UnifiedPush). */
+    fun hasPush(): Boolean = false
+
+    /** Asks that app for an endpoint. [key] is the key of the server, which the endpoint is for. */
+    fun startPush(key: String?) {}
+    fun stopPush() {}
+
     /** Everything was erased: notifications, services and keys outside [folder] go as well. */
     fun erased()
 }

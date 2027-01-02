@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.quietly.client.api.ApiException
 import org.quietly.client.api.Server
+import org.quietly.client.crypto.Change
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.Encoding
@@ -120,7 +121,7 @@ class LinkToMain internal constructor(
     suspend fun confirm() {
         check(state.isNotEmpty()) { "the digits were not compared" }
         val info = account.listInfo()
-        val id = info.nextDeviceId
+        val id = crypto.newDeviceId(account.list!!, emptyList(), Change.ORDINARY)
         try {
             val record = crypto.linkRecord(state, id, server.time())
             val list = crypto.nextList(account.recovery!!, account.aik!!, account.signed, server.time(), listOf(record), emptyList(), info.devices.first { it.primary }.id)

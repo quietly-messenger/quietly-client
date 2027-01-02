@@ -1,10 +1,14 @@
 package org.quietly.client.engine
 
 import org.quietly.client.api.Signer
+import org.quietly.client.crypto.ClaimedIdentity
 import org.quietly.client.crypto.Crypto
+import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.ListInfo
+import org.quietly.client.crypto.ResetStep
 import org.quietly.client.crypto.SignedList
 import org.quietly.client.db.SqlDatabase
+import org.quietly.client.db.int
 
 /** The account on this device, kept in the `account` table. */
 class Account(private val db: SqlDatabase, private val crypto: Crypto) {
@@ -77,11 +81,6 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** Registration was sent, and its answer is missing: 1. New keys for the account are not with the server yet: [RESET]. */
     var unanswered by Number("unanswered")
 
-    /** What [RESET] has to send: the old code vouches for the new key. */
-    var resetStatement by Blob("reset_statement")
-    var resetSignature by Blob("reset_sig")
-    var resetOldKey by Blob("reset_old")
-    var record by Blob("record")
     var arrived by Text("arrived")
     /** A device that joined the account and that the user has not seen yet. */
     var linkedNotice by Number("linked_notice")
@@ -93,6 +92,16 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** The list in [nextList] makes this device the main one: 1. */
     var nextRestores by Number("next_restores")
     var nextRecovery by Blob("next_recovery")
+
+    /** The last [startCounter] that the server has for certain. */
+    var countersTold by Number("counters_told")
+
+    /** How often the server has turned out to be set back. What was told to it for this device alone has to be told again. */
+    var forgotten by Number("forgotten")
+
+    /** The version of a list with which the server refused to be repaired. */
+    var repairRefused by Number("repair_refused")
+    var introPending by Number("intro_pending")
 
     /** When prekeys were uploaded again because the server had older ones. */
     var healedAt by Number("healed_at")
@@ -109,11 +118,33 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     /** The records of this account's devices, for a server that has lost them. */
     fun keepRecord(device: Int, record: ByteArray) {
         db.execute("INSERT OR REPLACE INTO own_records (device_id, record) VALUES (?, ?)", device, record)
+        keepIds(listOf(device))
     }
 
-    fun signer(host: String): Signer = signer(host, self!!, deviceId)
+    fun record(device: Int): ByteArray? = db.query("SELECT record FROM own_records WHERE device_id = ?", device) { it.blob(0) }.firstOrNull()
 
-    fun signer(host: String, self: ByteArray, device: Int): Signer {
-        return Signer(userId!!, device) { method, path, at, body -> crypto.signRequest(self, host, method, path, at, body) }
+    /** Every device id that a list of this account ever had. A reset must not use one of them again. */
+    val seenIds: List<Int> get() = db.query("SELECT device_id FROM own_ids") { it.int(0) }
+    fun keepIds(ids: List<Int>) {
+        for (id in ids) db.execute("INSERT OR IGNORE INTO own_ids (device_id) VALUES (?)", id)
+    }
+
+    /** All resets of this account from the first one on. They lead from the first account key to the one of today (§3.6). */
+    var resets: List<ResetStep>
+        get() = db.query("SELECT statement, sig FROM own_resets ORDER BY id") { ResetStep(it.blob(0), it.blob(1)) }
+        set(v) {
+            db.execute("DELETE FROM own_resets")
+            for (r in v) db.execute("INSERT INTO own_resets (statement, sig) VALUES (?, ?)", r.statement, r.signature)
+        }
+
+    /** What everybody may know of this account, as it is here. With [next] as if that list were with the server already. */
+    fun state(next: SignedList? = null): ClaimedIdentity {
+        val list = next ?: signed
+        return ClaimedIdentity(Encoding.uuidToBytes(userId!!), aik!!, resets, list, crypto.listInfo(list.list).devices.map { it.id }.distinct().mapNotNull(::record))
+    }
+
+    fun signer(host: String): Signer {
+        val self = self!!
+        return Signer(userId!!, deviceId) { method, path, at, body -> crypto.signRequest(self, host, method, path, at, body) }
     }
 }

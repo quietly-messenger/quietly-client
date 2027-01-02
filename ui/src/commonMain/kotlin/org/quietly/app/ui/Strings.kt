@@ -682,6 +682,12 @@ class Strings(val english: Boolean) {
         "Загублено, зламано, стерто або лежить у тебе. Друзі побачать лише рядок про новий пристрій.",
         "Lost, broken, erased or still with you. Friends only see a line about a new device.",
     )
+    val newestCodeAsk = t("Це твій останній код?", "Is this your latest code?")
+    val newestCodeText = t(
+        "Якщо Quietly вже давав тобі новіший код, повернись і введи його. Нові ключі, створені зі старим кодом, закриють акаунт для друзів.",
+        "If Quietly has given you a newer code, go back and enter that one. New keys made with an old code would lock your friends out of the account.",
+    )
+    val newestCodeYes = t("Так, останній", "Yes, the latest")
     val lostYes = t("Міг, або я не знаю", "Yes, or I am not sure")
     val lostYesText = t(
         "Або хтось бачив код. Створимо нові ключі й новий код, інші пристрої доведеться прив’язати знову, а друзі побачать новий код безпеки.",
@@ -820,6 +826,10 @@ class Strings(val english: Boolean) {
     val troubleKeys = t(
         "Хтось замінив ключі твого акаунта. Quietly нічого не надсилає. Якщо це не ти, віднови акаунт за кодом.",
         "Somebody replaced the keys of your account. Quietly sends nothing. If it was not you, restore the account with your code.",
+    )
+    val troubleNeedsCode = t(
+        "Сервер повернувся до старого стану й не приймає твій акаунт. Повідомлення не надходять. Віднови акаунт за кодом.",
+        "The server went back to an old state and does not accept your account. No messages arrive. Restore the account with your code.",
     )
     val troubleRemoved = t(
         "Цей пристрій від’єднано від акаунта. Старі повідомлення лишаються тут, нові не надходять.",

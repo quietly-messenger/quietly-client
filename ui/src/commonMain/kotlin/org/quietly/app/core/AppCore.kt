@@ -90,6 +90,9 @@ enum class Trouble {
     /** This device was removed from the account. */
     REMOVED,
 
+    /** The server went back to an old state and does not take the new one. */
+    NEEDS_CODE,
+
     /** The mailbox was full for a while, and some messages did not arrive. */
     GAP,
 

@@ -166,6 +166,7 @@ private fun Notices(ui: AppUi) {
     when (trouble) {
         Trouble.KEY_CHANGED -> Strip(Q.s.troubleKeys, Icons.Warning)
         Trouble.REMOVED -> Strip(Q.s.troubleRemoved, Icons.Warning)
+        Trouble.NEEDS_CODE -> Strip(Q.s.troubleNeedsCode, Icons.Warning)
         Trouble.CLOCK -> Strip(Q.s.troubleClock, Icons.Warning)
         Trouble.GAP -> Strip(Q.s.troubleGap, Icons.Warning)
         null -> Unit

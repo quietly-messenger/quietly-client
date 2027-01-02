@@ -142,8 +142,18 @@ class RestoreJson(
     @SerialName("one_time_prekeys") val oneTime: List<OneTimePrekeyJson>? = null,
     /** Of further devices that the server does not know. Only after it was set back. */
     val records: List<Bytes>? = null,
+    /** The resets that the server does not know any more. Then [records] are those of all devices, and both tokens come along. */
+    val resets: List<ResetJson>? = null,
+    @SerialName("intro_token") val introToken: RestoredIntro? = null,
+    @SerialName("contact_token") val contactToken: RestoredContact? = null,
     val v: String = Quietly.PROTOCOL_VERSION,
 )
+
+@Serializable
+class RestoredIntro(val token: Bytes, val ver: Long)
+
+@Serializable
+class RestoredContact(val hash: Bytes, val ver: Long)
 
 @Serializable
 class ResetAccountJson(

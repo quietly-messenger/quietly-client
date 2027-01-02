@@ -66,7 +66,7 @@ internal class People(private val ledger: Ledger, private val account: Account, 
     fun check(answer: IdentityJson, username: String?): Checked {
         val known = find(answer.userId)
         // A contact without a readable pin would be trusted anew, so that is an error and not "never seen".
-        val pin = known?.let { Pin(it.aik ?: throw CryptoException(CryptoException.STORED_DAMAGED, "pin"), it.list ?: throw CryptoException(CryptoException.STORED_DAMAGED, "pin")) }
+        val pin = known?.let { Pin(it.aik ?: throw CryptoException(CryptoException.STORED_DAMAGED, "pin"), it.list ?: throw CryptoException(CryptoException.STORED_DAMAGED, "pin"), ledger.removedDevices(answer.userId)) }
         return Checked(answer, crypto.verifyIdentity(claimed(answer), host, username, pin))
     }
 

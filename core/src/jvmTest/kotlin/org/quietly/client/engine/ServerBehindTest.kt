@@ -1,5 +1,6 @@
 package org.quietly.client.engine
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.quietly.client.crypto.CodeKind
@@ -22,8 +23,13 @@ class ServerBehindTest {
     @BeforeTest
     fun needsDatabase() = assumeTrue("QUIETLY_TEST_DATABASE is not set", testServer != null && database != null)
 
+    private val copies = mutableListOf<String>()
+
     @AfterTest
-    fun close() = users.forEach { it.close() }
+    fun close() {
+        users.forEach { it.close() }
+        if (copies.isNotEmpty()) sql("DROP TABLE " + copies.joinToString())
+    }
 
     private fun sql(text: String): String {
         val p = ProcessBuilder("psql", database!!, "-At", "-v", "ON_ERROR_STOP=1", "-c", text).redirectErrorStream(true).start()
@@ -37,6 +43,7 @@ class ServerBehindTest {
     /** Remembers the account as it is now, and returns what puts the server back to this. */
     private fun backup(user: String): () -> Unit {
         val name = "b" + user.filter(Char::isLetterOrDigit)
+        copies += tables.map { "${name}_$it" }
         sql(tables.joinToString(";") { "CREATE TABLE ${name}_$it AS SELECT * FROM $it WHERE user_id = '$user'" })
         return { sql("BEGIN; DELETE FROM accounts WHERE user_id = '$user'; DELETE FROM identity_resets WHERE user_id = '$user';" + tables.joinToString(";") { "INSERT INTO $it SELECT * FROM ${name}_$it" } + "; COMMIT") }
     }
@@ -100,11 +107,12 @@ class ServerBehindTest {
         val (old, b) = friends()
         val back = backup(old.engine.me)
         val a = comeBack(old, newKeys = false)
-        assertEquals(101, version(a.engine.me))
+        val newest = version(a.engine.me)
         a.offline()
         back()
+        assertEquals(1, version(a.engine.me))
         a.online()
-        a.waitFor("the list is back") { version(a.engine.me) == 101 }
+        a.waitFor("the list is back") { version(a.engine.me) == newest }
         a.startChat(b.name)
         a.reaches(b, "it is me")
         b.reaches(a, "I know")
@@ -116,19 +124,76 @@ class ServerBehindTest {
         val (old, b) = friends()
         val back = backup(old.engine.me)
         val a = comeBack(old, newKeys = true)
+        // And once more, on the device itself. The server has to hear of both.
+        val first = a.engine.recoveryCode!!
+        a.offline()
+        runBlocking { a.engine.resetKeys() }
+        a.online()
+        a.waitFor("the second reset") { sql("SELECT count(*) FROM identity_resets WHERE user_id = '${a.engine.me}'") == "2" }
+        val newest = version(a.engine.me)
         a.offline()
         back()
         assertEquals("0", sql("SELECT count(*) FROM identity_resets WHERE user_id = '${a.engine.me}'"))
         a.online()
-        a.waitFor("the new keys are back") { version(a.engine.me) == 101 }
+        a.waitFor("the new keys are back") { version(a.engine.me) == newest }
         a.startChat(b.name)
         a.reaches(b, "new keys")
         b.reaches(a, "I see")
         assertNull(a.engine.trouble.value)
-        // The old code is worth nothing again.
-        val e = kotlin.runCatching { runBlocking { a.entrance().checkRecovery(a.server, a.name, old.engine.recoveryCode!!) } }.exceptionOrNull()
-        assertTrue(e is RecoveryRefused, e.toString())
+        // The old codes are worth nothing again.
+        for (code in listOf(old.engine.recoveryCode!!, first)) {
+            val e = kotlin.runCatching { runBlocking { a.entrance().checkRecovery(a.server, a.name, code) } }.exceptionOrNull()
+            assertTrue(e is RecoveryRefused, e.toString())
+        }
         assertTrue(a.entrance().codeOk(CodeKind.RECOVERY, a.engine.recoveryCode!!))
+    }
+
+    /** The server has forgotten the computer, and the phone is gone: what the computer knows and the code are enough. */
+    @Test
+    fun aComputerTakesOverAlthoughTheServerHasForgottenIt() {
+        val (phone, b) = friends()
+        val back = backup(phone.engine.me)
+        val pc = TestUser(phone.name).open().also(users::add)
+        runBlocking {
+            val new = pc.entrance().link(pc.server, "ПК")
+            val scanned = async { new.waitForScan() }
+            val main = phone.engine.link(new.text)
+            scanned.await()
+            val done = async { new.finish(pc.db) }
+            main.confirm()
+            done.await()
+        }
+        pc.load().online()
+        pc.waitFor("the connection") { pc.engine.connection.value == Connection.ONLINE }
+        val code = phone.engine.recoveryCode!!
+        phone.offline()
+        pc.offline()
+        back()
+        pc.online()
+        Thread.sleep(2000)
+        runBlocking { pc.engine.becomeMain(pc.engine.checkRecovery(code), emptySet()) }
+        pc.engine.reconnect()
+        pc.waitFor("the server to know the computer alone") { sql("SELECT string_agg(device_id::text, ',') FROM account_devices WHERE user_id = '${pc.engine.me}'") == pc.engine.deviceId.toString() }
+        pc.reaches(b, "from the computer")
+        b.reaches(pc, "I see")
+        assertEquals(code, pc.engine.recoveryCode)
+        assertNull(pc.engine.trouble.value)
+    }
+
+    /** What was registered with the server for one device is registered again. */
+    @Test
+    fun theDeviceNoticesThatTheServerForgot() {
+        val a = user("alice").online()
+        a.waitFor("the connection") { a.engine.connection.value == Connection.ONLINE }
+        val back = backup(a.engine.me)
+        a.restart().online()
+        a.waitFor("the connection") { a.engine.connection.value == Connection.ONLINE }
+        assertEquals(0, a.engine.serverForgot)
+        a.offline()
+        back()
+        a.restart().online()
+        a.waitFor("the connection") { a.engine.connection.value == Connection.ONLINE }
+        assertEquals(1, a.engine.serverForgot)
     }
 
     /** An account that the server has lost entirely cannot be repaired, and the app says so and deletes nothing. */

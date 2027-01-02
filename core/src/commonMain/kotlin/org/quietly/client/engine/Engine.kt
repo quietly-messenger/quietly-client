@@ -40,7 +40,13 @@ import kotlin.random.Random
 enum class Connection { ONLINE, CONNECTING, OFFLINE }
 
 /** Something that only the user can sort out. Nothing is deleted because a server says so (§3.7). */
-enum class Trouble { KEY_CHANGED, REMOVED }
+enum class Trouble {
+    KEY_CHANGED,
+    REMOVED,
+
+    /** The server was set back, or shows a list that nobody here has signed. The recovery code puts that right. */
+    NEEDS_CODE,
+}
 
 /** A person that the directory found, with checked keys and not yet stored. */
 class Found internal constructor(internal val checked: Checked) {
@@ -120,8 +126,9 @@ class Engine(
     val host: String get() = server.host
 
     private fun trouble() = when (account.alarm) {
-        1L -> Trouble.KEY_CHANGED
-        2L -> Trouble.REMOVED
+        Upkeep.KEY_CHANGED -> Trouble.KEY_CHANGED
+        Upkeep.REMOVED -> Trouble.REMOVED
+        Upkeep.FORKED, Upkeep.NOT_REPAIRED -> Trouble.NEEDS_CODE
         else -> null
     }
 
@@ -143,7 +150,13 @@ class Engine(
         while (true) {
             if (_trouble.value != null) {
                 _connection.value = Connection.OFFLINE
-                again.receive()
+                // What the server gets wrong it may get right again. What somebody did to the account stays.
+                if (_trouble.value == Trouble.NEEDS_CODE) {
+                    withTimeoutOrNull(HOUR) { again.receive() }
+                    account.alarm = 0
+                } else {
+                    again.receive()
+                }
                 _trouble.value = trouble()
                 continue
             }
@@ -174,7 +187,7 @@ class Engine(
             } catch (e: ApiException) {
                 // Somebody else was faster with the old code, and these keys are worth nothing.
                 if (e.status in 400..499 && e.code != "rate_limited") {
-                    account.alarm = 1
+                    account.alarm = Upkeep.KEY_CHANGED
                     _trouble.value = trouble()
                 }
                 throw e
@@ -668,7 +681,15 @@ class Engine(
      * New keys and a new code for the account (§3.6). Only while [run] does not run; the server hears of it with the next
      * connection, when the new code is on the disk. On a linked computer with what [checkRecovery] returned.
      */
-    fun resetKeys(r: Recovered? = null) {
+    suspend fun resetKeys(r: Recovered? = null) {
+        // A server that was set back has to hear of the earlier resets first. Nothing may hang on it if it cannot be reached.
+        if (r == null) try {
+            upkeep.checkOwnIdentity()
+        } catch (e: ApiException) {
+            // It refuses this device, which is no reason against new keys.
+        } catch (e: Exception) {
+            if (!offline(e)) throw e
+        }
         entrance.resetHere(db, server, r)
         _trouble.value = trouble()
     }
@@ -686,6 +707,9 @@ class Engine(
         val recovery = checkNotNull(account.recovery) { "only the main device can delete the account" }
         server.deleteAccount(account.signer(server.host), DeleteAccountJson(at, crypto.signDelete(recovery, Encoding.uuidToBytes(me), at)))
     }
+
+    /** Grows when the server was set back to a backup: what was registered there has to be registered again. */
+    val serverForgot: Long get() = account.forgotten
 
     suspend fun registerWake(hash: ByteArray?) = server.putWake(account.signer(server.host), hash)
 

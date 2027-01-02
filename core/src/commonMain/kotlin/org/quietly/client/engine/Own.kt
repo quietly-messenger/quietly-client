@@ -49,19 +49,26 @@ internal class Own(
 
     /** Checks a list that was signed here, as if the server had answered with it. */
     fun check(list: SignedList): VerifiedIdentity {
-        val records = crypto.listInfo(list.list).devices.map { it.id }.distinct().map { id -> db.query("SELECT record FROM own_records WHERE device_id = ?", id) { it.blob(0) }.single() }
-        return crypto.verifyIdentity(ClaimedIdentity(Encoding.uuidToBytes(me), account.aik!!, emptyList(), list, records), host, account.username, Pin(account.aik!!, account.list!!))
+        return crypto.verifyIdentity(account.state(list), host, account.username, pin())
     }
 
-    /** Takes over a list of this account that was checked. [records] are in the order of its devices. */
-    fun take(v: VerifiedIdentity, list: SignedList, records: List<ByteArray>?) {
+    fun pin() = Pin(account.aik!!, account.list!!, ledger.removedDevices(me))
+
+    /**
+     * Takes over a list of this account that was checked. [answer] is null for a list that was made here, and otherwise an
+     * answer that is not behind what this device knows.
+     */
+    fun take(v: VerifiedIdentity, list: SignedList, answer: ClaimedIdentity?) {
+        val records = answer?.records
+        if (answer != null) account.resets = answer.resets
         val known = account.list?.let { crypto.listInfo(it).devices.map { d -> d.id }.toSet() }
         account.list = list.list
         account.listSignature = list.signature
         val ids = v.list.devices.map { it.id }.distinct()
         if (records != null && records.size == ids.size) ids.forEachIndexed { i, id -> account.keepRecord(id, records[i]) }
         for (id in db.query("SELECT device_id FROM own_records") { it.int(0) } - ids.toSet()) db.execute("DELETE FROM own_records WHERE device_id = ?", id)
-        for (id in ledger.devicesOf(me).map { it.id } - ids.toSet()) ledger.removeDevice(me, id)
+        for (id in ledger.devicesOf(me).map { it.id } + known.orEmpty() - ids.toSet()) ledger.removeDevice(me, id)
+        account.keepIds(ids)
         for (d in v.devices) {
             if (d.id == account.deviceId) continue
             ledger.putDevice(me, d.id, d.ident, d.peer, d.primary, d.createdAtMs, now())

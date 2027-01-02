@@ -5,17 +5,22 @@ import org.quietly.client.api.AccountState
 import org.quietly.client.api.ApiException
 import org.quietly.client.api.ContactTokenJson
 import org.quietly.client.api.DeviceListJson
-import org.quietly.client.api.IdentityJson
+import org.quietly.client.api.IntroTokenJson
 import org.quietly.client.api.OneTimePrekeyJson
 import org.quietly.client.api.PrekeysJson
-import org.quietly.client.api.ResetAccountJson
+import org.quietly.client.api.ResetJson
+import org.quietly.client.api.RestoredContact
+import org.quietly.client.api.RestoredIntro
 import org.quietly.client.api.RestoreJson
 import org.quietly.client.api.Server
+import org.quietly.client.crypto.Change
+import org.quietly.client.crypto.ClaimedIdentity
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.NewPrekeys
-import org.quietly.client.crypto.Pin
+import org.quietly.client.crypto.ResetStep
 import org.quietly.client.crypto.SignedList
+import org.quietly.client.crypto.Standing
 import org.quietly.client.db.ContactState
 import org.quietly.client.db.int
 import org.quietly.client.db.longOrNull
@@ -44,8 +49,12 @@ internal class Upkeep(
         val mine = db.transaction { (account.startCounter + 1).also { account.startCounter = it } }
         val state = server.accountState(signer, mine)
         db.transaction {
+            // The last one had arrived, so a lower one comes from a backup, and what this device told since then is gone.
+            if (state.startCounter < account.countersTold) account.forgotten += 1
+            account.countersTold = mine
             if (state.startCounter >= mine) {
                 account.startCounter = state.startCounter + 1
+                account.countersTold = 0
                 val devices = db.query("SELECT DISTINCT user_id, device_id FROM sessions") { it.text(0) to it.int(1) }
                 for ((user, device) in devices) {
                     for (s in ledger.sessions(user, device)) ledger.saveSession(s.id, crypto.markReceiveOnly(s.blob))
@@ -71,6 +80,10 @@ internal class Upkeep(
 
     /** What this device set last counts, also after the server lost it or kept something else (§14.2). */
     private fun checkTokens(state: AccountState) {
+        if (account.recovery != null && state.introTokenHash?.contentEquals(crypto.sha256(account.introToken!!)) == false) {
+            account.introVersion = maxOf(account.introVersion, state.introTokenVersion + 1)
+            account.introPending = 1
+        }
         if (account.contactPending != 0L) return
         val version = state.contactTokenVersion
         val same = state.contactTokenHash?.contentEquals(crypto.sha256(account.contactToken!!)) ?: (version >= account.contactVersion)
@@ -109,19 +122,24 @@ internal class Upkeep(
         if (list != null) {
             val signed = SignedList(list, account.nextListSignature!!)
             val before = account.listInfo().devices.map { it.id }.toSet()
-            if (account.nextRestores == 1L) {
-                server.restore(signer, RestoreJson(list, signed.signature, null))
-            } else {
-                val joins = crypto.listInfo(list).devices.map { it.id }.distinct().filter { it !in before }
-                server.putDeviceList(signer, DeviceListJson(list, signed.signature, joins.map { id -> db.query("SELECT record FROM own_records WHERE device_id = ?", id) { it.blob(0) }.single() }))
+            try {
+                if (account.nextRestores == 1L) {
+                    server.restore(signer, RestoreJson(list, signed.signature))
+                } else {
+                    val joins = crypto.listInfo(list).devices.map { it.id }.distinct().filter { it !in before }
+                    server.putDeviceList(signer, DeviceListJson(list, signed.signature, joins.map { account.record(it)!! }))
+                }
+            } catch (x: ApiException) {
+                if (x.code !in REFUSALS) throw x
+                if (!settle(account.state(signed))) {
+                    forgetNext()
+                    throw x
+                }
             }
             db.transaction {
                 own.take(own.check(signed), signed, null)
                 account.nextRecovery?.let { account.recovery = it }
-                account.nextRecovery = null
-                account.nextRestores = 0
-                account.nextList = null
-                account.nextListSignature = null
+                forgetNext()
                 val after = account.listInfo().devices.map { it.id }.toSet()
                 if (after != before) {
                     tellContacts()
@@ -129,6 +147,10 @@ internal class Upkeep(
                     if (!after.containsAll(before)) rotateContactToken(stopOld = false)
                 }
             }
+        }
+        if (account.introPending > 0) {
+            server.putIntroToken(signer, IntroTokenJson(account.introToken!!, account.introVersion))
+            account.introPending = 0
         }
         if (account.contactPending > 0) {
             val version = account.contactVersion
@@ -149,6 +171,13 @@ internal class Upkeep(
         }
     }
 
+    private fun forgetNext() = db.transaction {
+        account.nextRecovery = null
+        account.nextRestores = 0
+        account.nextList = null
+        account.nextListSignature = null
+    }
+
     /** "My devices changed", one by one over a day, because all at once would show who the contacts are (§11.1). */
     fun tellContacts() {
         for (user in db.query("SELECT user_id FROM contacts WHERE state = ${ContactState.ACCEPTED.ordinal}") { it.text(0) }) {
@@ -162,8 +191,11 @@ internal class Upkeep(
         val info = r.verified.list
         check(info.devices.any { it.id == me }) { "this device is not in the account" }
         val gone = info.devices.map { it.id }.distinct().filter { it != me && it !in keep }
-        val list = crypto.nextList(r.code, account.aik!!, claimed(r.answer).list, server.time(), emptyList(), gone, me, skip = true)
+        val list = crypto.nextList(r.code, r.claim.aik, r.claim.list, server.time(), emptyList(), gone, me, Change.RESTORE)
         db.transaction {
+            if (r.verified.listChanged) own.take(r.verified, r.claim.list, r.claim)
+            account.alarm = 0
+            account.repairRefused = 0
             account.nextRestores = 1
             account.nextRecovery = r.code
             account.nextList = list.list
@@ -256,63 +288,112 @@ internal class Upkeep(
     }
 
     /**
-     * Compares what the server says about this account with what this device knows, and sets the alarm if somebody else
-     * has changed it. True if the server was behind and has been told again what it had forgotten.
+     * Compares what the server says about this account with what this device knows (§14.2), and sets the alarm if somebody
+     * else has changed it. True if the server was behind and has been told again what it had forgotten.
      */
     suspend fun checkOwnIdentity(): Boolean {
-        val answer = server.identity(account.userId!!)
-        val checked = try {
-            crypto.verifyIdentity(claimed(answer), server.host, account.username, Pin(account.aik!!, account.list!!))
+        val claim = claimed(server.identity(account.userId!!))
+        val mine = account.state()
+        val (standing, missing) = try {
+            crypto.compareAccount(mine, claim)
         } catch (x: CryptoException) {
-            val earlierKey = x.code == CryptoException.FALSE_IDENTITY && resets().any { it.oldKey.contentEquals(answer.aik) }
+            // Two lists of one version: once may be a list of our own whose answer is still on its way.
+            if (x.code == CryptoException.LIST_FORKED && account.nextList == null) account.alarm = FORKED
             // Otherwise the answer is simply false. Nothing here changes because of it.
-            return (x.code == CryptoException.LIST_OLDER || earlierKey) && repair(answer)
+            return false
         }
-        db.transaction {
-            if (checked.keyChanged) {
-                account.alarm = 1
-                return@transaction
-            }
-            if (checked.list.devices.none { it.id == account.deviceId }) account.alarm = 2
-            else if (account.nextList == null && (checked.listChanged || ledger.devicesOf(account.userId!!).size + 1 != checked.devices.distinctBy { it.id }.size)) {
-                own.take(checked, SignedList(answer.list, answer.listSignature), answer.records)
+        when (standing) {
+            Standing.SERVER_OLDER -> return repair(mine, claim, missing)
+            Standing.PARTED -> account.alarm = KEY_CHANGED
+            Standing.SAME, Standing.SERVER_NEWER -> {
+                if (account.alarm == FORKED || account.alarm == NOT_REPAIRED) account.alarm = 0
+                adopt(claim)
             }
         }
         return false
     }
 
-    private class Reset(val oldKey: ByteArray, val body: ResetAccountJson, val self: ByteArray, val device: Int)
-
-    private fun resets() = db.query("SELECT old_aik, body, self, device_id FROM resets ORDER BY id") {
-        Reset(it.blob(0), Json.decodeFromString(ResetAccountJson.serializer(), it.blob(1).decodeToString()), it.blob(2), it.int(3))
+    /** What is the same as here, or newer. */
+    private fun adopt(claim: ClaimedIdentity) {
+        val checked = try {
+            crypto.verifyIdentity(claim, server.host, account.username, own.pin())
+        } catch (x: CryptoException) {
+            return
+        }
+        db.transaction {
+            if (checked.keyChanged) account.alarm = KEY_CHANGED
+            else if (checked.list.devices.none { it.id == account.deviceId }) account.alarm = REMOVED
+            else if (account.nextList == null && (checked.listChanged || ledger.devicesOf(account.userId!!).size + 1 != checked.devices.distinctBy { it.id }.size)) {
+                own.take(checked, claim.list, claim)
+            }
+        }
     }
 
     /**
-     * The server was set back to an old backup (§14.2). The main device tells it again what was signed since then, in
-     * the same order and with the same bytes. Any other device waits until that has happened.
+     * The server was set back to an old backup. The main device tells it everything again in one request, as it was
+     * signed then. Any other device waits until that has happened.
      */
-    private suspend fun repair(answer: IdentityJson): Boolean {
-        if (account.recovery == null) return false
-        var theirs = answer.list
-        for (r in resets().dropWhile { !it.oldKey.contentEquals(answer.aik) }) {
-            server.reset(account.signer(server.host, r.self, r.device), r.body)
-            theirs = r.body.list
+    private suspend fun repair(mine: ClaimedIdentity, theirs: ClaimedIdentity, missing: List<ResetStep>): Boolean {
+        if (account.listInfo().devices.none { it.primary && it.id == account.deviceId }) return false
+        val version = account.listInfo().version
+        if (account.repairRefused == version) {
+            account.alarm = NOT_REPAIRED
+            return false
         }
-        val mine = account.list!!
-        if (!theirs.contentEquals(mine)) {
-            val there = crypto.listInfo(theirs).devices
-            val missing = account.listInfo().devices.map { it.id }.filter { id -> there.none { it.id == id } }
-                .associateWith { id -> db.query("SELECT record FROM own_records WHERE device_id = ?", id) { it.blob(0) }.firstOrNull() ?: return false }
-            if (there.any { it.primary && it.id == account.deviceId }) {
-                server.putDeviceList(signer, DeviceListJson(mine, account.listSignature!!, missing.values.toList()))
-            } else {
-                val me = missing[account.deviceId]
-                // A device that is new to the server brings its prekeys along. The ones from before may be used up.
-                val keys = if (me == null) null else db.transaction { addPrekeys(now()) }
-                server.restore(signer, RestoreJson(mine, account.listSignature!!, me, keys?.manifest, keys?.manifestSignature, keys?.oneTime, (missing - account.deviceId).values.toList().takeIf { it.isNotEmpty() }))
-            }
+        try {
+            tellAgain(mine, theirs, missing)
+        } catch (x: ApiException) {
+            if (x.code !in REFUSALS) throw x
+            // Nothing else would be sent the next time. The code can still bring the account back.
+            account.repairRefused = version
+            account.alarm = NOT_REPAIRED
+            return false
         }
         return true
+    }
+
+    /** [state] is what the server should have, and [missing] the resets between its key and ours. */
+    private suspend fun tellAgain(state: ClaimedIdentity, theirs: ClaimedIdentity, missing: List<ResetStep>) {
+        val there = crypto.listInfo(theirs.list.list).devices
+        val devices = crypto.listInfo(state.list.list).devices.map { it.id }.distinct()
+        // In the order of the list, as [Account.state] gives them.
+        val records = devices.zip(state.records).filter { (id, _) -> missing.isNotEmpty() || there.none { it.id == id } }.map { it.second }
+        if (missing.isEmpty() && there.any { it.primary && it.id == account.deviceId }) {
+            server.putDeviceList(signer, DeviceListJson(state.list.list, state.list.signature, records))
+        } else {
+            val whole = missing.isNotEmpty()
+            server.restore(
+                signer,
+                RestoreJson(
+                    state.list.list, state.list.signature, records = records.takeIf { it.isNotEmpty() },
+                    resets = if (whole) missing.map { ResetJson(it.statement, it.signature) } else null,
+                    introToken = if (whole) RestoredIntro(account.introToken!!, account.introVersion) else null,
+                    contactToken = if (whole) RestoredContact(crypto.sha256(account.contactToken!!), account.contactVersion) else null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * A change that was refused: the server may have been set back since it was signed. Then it gets what it lacks, with
+     * the change. False if that is not the reason, and the change can never arrive.
+     */
+    suspend fun settle(state: ClaimedIdentity): Boolean {
+        val theirs = claimed(server.identity(account.userId!!))
+        val (standing, missing) = try {
+            crypto.compareAccount(state, theirs)
+        } catch (x: CryptoException) {
+            return false
+        }
+        if (standing == Standing.SAME) return true
+        if (standing != Standing.SERVER_OLDER) return false
+        return try {
+            tellAgain(state, theirs, missing)
+            true
+        } catch (x: ApiException) {
+            if (x.code !in REFUSALS) throw x
+            false
+        }
     }
 
     /** A new contact token, known to the server with the next [run]. Contacts get it little by little. */
@@ -334,8 +415,17 @@ internal class Upkeep(
         }
     }
 
-    private companion object {
-        val AGES = listOf(
+    companion object {
+        /** [Account.alarm]: what only the user can settle. */
+        const val KEY_CHANGED = 1L
+        const val REMOVED = 2L
+        const val FORKED = 3L
+        const val NOT_REPAIRED = 4L
+
+        /** Answers after which the same request would never succeed. */
+        private val REFUSALS = setOf("list_conflict", "signature_invalid", "device_unknown", "device_revoked", "forbidden", "invalid_payload", "conflict")
+
+        private val AGES = listOf(
             Triple("seen", "at", Rules.ID_MEMORY), Triple("ids", "at", Rules.ID_MEMORY), Triple("contents", "created_at", Rules.TTL),
             Triple("early", "at", Rules.TTL), Triple("held", "at", Rules.TTL), Triple("parked", "at", Rules.PARKED_FOR),
         )

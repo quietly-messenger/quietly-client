@@ -171,8 +171,12 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
         )
     }
 
-    /** The row stays, so that a removed device never counts as new. */
+    /** The devices that were taken out since the key of this user is pinned. With an old list they would come back. */
+    fun removedDevices(user: String): List<Int> = db.query("SELECT device_id FROM devices WHERE user_id = ? AND peer IS NULL", user) { it.int(0) }
+
+    /** The row stays, so that a removed device never counts as new and is never believed again. */
     fun removeDevice(user: String, id: Int) {
+        db.execute("INSERT OR IGNORE INTO devices (user_id, device_id, ident, is_primary, created_at, added_at) VALUES (?, ?, ?, 0, 0, 0)", user, id, ByteArray(0))
         db.execute("DELETE FROM sessions WHERE user_id = ? AND device_id = ?", user, id)
         db.execute("DELETE FROM held WHERE user_id = ? AND device_id = ?", user, id)
         db.execute("UPDATE devices SET peer = NULL, check_at = NULL WHERE user_id = ? AND device_id = ?", user, id)

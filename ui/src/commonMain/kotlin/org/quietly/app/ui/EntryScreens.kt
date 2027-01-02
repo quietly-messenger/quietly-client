@@ -325,7 +325,10 @@ fun LostScreen(ui: AppUi, page: Page) {
             if (route.offer.linked.isEmpty()) ui.restore(route.here, emptySet()) else ui.push(Route.Keep(route.here, route.offer))
         })
         Line()
-        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = { ui.restoreWithNewKeys(route.here) })
+        SettingRow(Icons.Warning, s.lostYes, s.lostYesText, tall = true, onClick = {
+            // A server that went back to an old state takes an old code again, and new keys made with it cannot be undone.
+            if (route.here) ui.restoreWithNewKeys(true) else ui.ask(s.newestCodeAsk, s.newestCodeText, s.newestCodeYes) { ui.restoreWithNewKeys(false) }
+        })
     }
 }
 

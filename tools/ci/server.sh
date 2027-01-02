@@ -5,7 +5,7 @@
 set -euo pipefail
 
 repo="${QUIETLY_SERVER_REPO:-https://github.com/quietly-messenger/quietly-server}"
-ref="${QUIETLY_SERVER_REF:-6cad2a388cc4c123e1f95cd4a7a510191d801fc0}"
+ref="${QUIETLY_SERVER_REF:-28d5deb153956d9bce548a379843bd799a2d1ec0}"
 port="${PORT:-8080}"
 db_port="${DB_PORT:-54329}"
 

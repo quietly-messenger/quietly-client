@@ -40,9 +40,12 @@ class Waking internal constructor(private val core: RealCore) {
             val hash = core.crypto.sha256(token)
             var asked = false
             suspend fun registerAll() {
-                if (s.store.setting(WAKE) != hash.contentToString()) {
+                // A server that was set back to a backup has lost the token and the endpoint.
+                val wanted = "${s.engine.serverForgot} ${hash.contentToString()}"
+                if (s.store.setting(WAKE) != wanted) {
                     s.engine.registerWake(hash)
-                    s.store.setSetting(WAKE, hash.contentToString())
+                    s.store.setSetting(WAKE, wanted)
+                    asked = false
                 }
                 if (!asked && small.content.pushActive && !s.engine.pushActive()) {
                     small.change(write = true) { copy(pushActive = false, pushActivation = null) }

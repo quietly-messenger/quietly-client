@@ -12,8 +12,8 @@
 #   BUILD_CRYPTO_OUT     output directory (default: native/build)
 set -euo pipefail
 
-# Pinned to the branch of quietly-crypto's PR #7 (protocol v2 with the linking of devices), until it is merged.
-DEFAULT_REF="98d8de553a0e569a5e9dccfec5ae1b00d2447f54"
+# Pinned to the branch of quietly-crypto's PR #9 (protocol v2 as its specification is now), until it is merged.
+DEFAULT_REF="ecbaad679ed9064c7248fa170bc4a1c8da5f73bf"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out_dir="${BUILD_CRYPTO_OUT:-$here/build}"

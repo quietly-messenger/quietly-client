@@ -44,6 +44,7 @@ import org.quietly.client.lock.PhoneKeys
 import org.quietly.client.lock.Stretch
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.regex.Pattern
 
 /**
  * One person uses this app with the fingers, and a friend without a screen answers. Needs a development server that
@@ -111,7 +112,14 @@ class PhoneTest {
         throw AssertionError("waited in vain for $what; on the screen: " + phone.findObjects(By.pkg(context.packageName)).mapNotNull { it.text ?: it.contentDescription }.filter { it.isNotBlank() })
     }
 
-    private fun see(what: BySelector): UiObject2 = waitFor("$what") { phone.wait(Until.findObject(what), 500) }
+    private fun see(what: BySelector): UiObject2 = waitFor("$what") { phone.wait(Until.findObject(what), 500) ?: answerAndroid() }
+
+    /** Android's own questions after the first chat: notifications, and the battery. */
+    private fun answerAndroid(): UiObject2? {
+        val allow = phone.findObject(By.res(Pattern.compile(".*:id/permission_allow_button")))
+        if (allow != null) allow.click() else if (phone.currentPackageName == "com.android.settings") phone.pressBack()
+        return null
+    }
     private fun text(t: String) = By.text(t)
     private fun label(t: String) = By.desc(t)
     private fun tap(what: BySelector) {
@@ -205,10 +213,6 @@ class PhoneTest {
         val theirs = f.core.conversation(request.id)
         theirs.find("the first message") { it.text == "Привіт! Їдемо в Карпати?" }
         theirs.send("Так! Ось фото з минулого разу", null)
-        // Android's own question, once there is something to be notified of.
-        phone.wait(Until.findObject(By.res("com.android.permissioncontroller:id/permission_allow_button")), 20_000)?.click()
-        SystemClock.sleep(1500)
-        if (phone.currentPackageName != context.packageName) phone.pressBack() // the question about the battery
         see(By.textContains("Ось фото"))
 
         // Photos in both directions.
@@ -219,6 +223,8 @@ class PhoneTest {
         mine.sendPrepared(listOf(core.prepare(photo("IMG_2.jpg", Color.rgb(30, 60, 70), Color.rgb(160, 200, 170)))!!), "А це моє", null)
         theirs.find("my photo") { m -> m.photos.singleOrNull()?.state == PhotoState.READY && m.text == "А це моє" }
         mine.find("the delivery") { it.text == "А це моє" && it.status == MessageStatus.DELIVERED }
+        see(By.textContains("А це моє"))
+        SystemClock.sleep(1500) // the list glides to it
         shot("06-chat")
         tap(label(s.back))
         see(text(f.name))

@@ -20,8 +20,10 @@ class CryptoException(val code: Int, what: String) : Exception("$what: $code") {
         const val FALSE_IDENTITY = -12
         const val LIST_OLDER = -13
         const val LIST_FORKED = -14
-        const val LIST_JUMP = -15
         const val SUITE = -18
+
+        /** Somebody with the account key has driven the numbers up. Only a reset helps. */
+        const val USED_UP = -19
         const val NOT_FOR_US = -20
         const val NOT_DECRYPTED = -21
         const val REPEATED = -22
@@ -59,7 +61,14 @@ class ResetStep(val statement: ByteArray, val signature: ByteArray)
 /** The account key, device list and records as a server gave them, unchecked. */
 class ClaimedIdentity(val userId: ByteArray, val aik: ByteArray, val resets: List<ResetStep>, val list: SignedList, val records: List<ByteArray>)
 
-class Pin(val aik: ByteArray, val list: ByteArray)
+/** [removed] are the devices that were taken out of the account since this key is pinned. They never come back. */
+class Pin(val aik: ByteArray, val list: ByteArray, val removed: List<Int> = emptyList())
+
+/** Why there is a new device list. Its version and the ids of new devices follow from that (§3.2, §3.5, §3.6). */
+enum class Change { ORDINARY, RESTORE, RESET }
+
+/** How the server's answer about the own account stands to what this device knows. */
+enum class Standing { SAME, SERVER_NEWER, SERVER_OLDER, PARTED }
 
 class NewPrekeys(val manifest: ByteArray, val signature: ByteArray, val signedPrekey: ByteArray, val oneTime: List<OneTimeKey>)
 class OneTimeKey(val id: Long, val public: ByteArray, val private: ByteArray)
@@ -146,17 +155,38 @@ class Crypto(private val library: CryptoLibrary) {
     fun firstList(recovery: ByteArray, record: ByteArray, username: String, host: String, nowMs: Long): SignedList =
         call("list_first", 8192, { bytes(recovery).bytes(record).text(username).text(host).u64(nowMs) }) { SignedList(bytes(), bytes()) }
 
-    /** [skip] on a device that did not hold the account key before: it cannot know whether it has the newest list (§3.5). */
-    fun nextList(recovery: ByteArray, currentAik: ByteArray, current: SignedList, nowMs: Long, add: List<ByteArray>, remove: List<Int>, primary: Int, skip: Boolean = false): SignedList =
+    /** The id for a new device, to be taken before its record is made. [seen] in a reset: all ids that any list of the account ever had. */
+    fun newDeviceId(currentList: ByteArray, seen: List<Int>, change: Change): Int =
+        call("device_id_new", write = {
+            bytes(currentList)
+            list(seen) { u16(it) }
+            u8(change.ordinal)
+        }) { u16() }
+
+    fun nextList(recovery: ByteArray, currentAik: ByteArray, current: SignedList, nowMs: Long, add: List<ByteArray>, remove: List<Int>, primary: Int, change: Change = Change.ORDINARY): SignedList =
         call("list_next", 8192, {
             bytes(recovery).bytes(currentAik).bytes(current.list).bytes(current.signature).u64(nowMs)
             list(add) { bytes(it) }
             list(remove) { u16(it) }
             u16(primary)
-            flag(skip)
+            u8(change.ordinal)
         }) { SignedList(bytes(), bytes()) }
 
     fun listInfo(list: ByteArray): ListInfo = call("list_info", write = { bytes(list) }) { listInfo() }
+
+    /** Compares the whole public state of the own account with a server's answer. With SERVER_OLDER also the statements that the server lacks. */
+    fun compareAccount(mine: ClaimedIdentity, answer: ClaimedIdentity): Pair<Standing, List<ResetStep>> =
+        call("account_compare", 65536, {
+            bytes(mine.userId)
+            state(mine)
+            state(answer)
+        }) { Standing.entries[u8()] to list { record { ResetStep(bytes(), bytes()) } } }
+
+    private fun FieldWriter.state(c: ClaimedIdentity) {
+        bytes(c.aik)
+        list(c.resets) { r -> bytes(FieldWriter().bytes(r.statement).bytes(r.signature).toByteArray()) }
+        bytes(c.list.list).bytes(c.list.signature)
+    }
 
     fun signReset(oldRecovery: ByteArray, userId: ByteArray, newAik: ByteArray, newList: ByteArray): ResetStep =
         call("reset_sign", 16384, { bytes(oldRecovery).bytes(userId).bytes(newAik).bytes(newList) }) { ResetStep(bytes(), bytes()) }
@@ -177,7 +207,9 @@ class Crypto(private val library: CryptoLibrary) {
         call("recovery_check", 65536, { bytes(recovery).claim(claim, host, username, pin) }) { RecoveryStatus.entries[u8()] to identity() }
 
     private fun FieldWriter.claim(claim: ClaimedIdentity, host: String, username: String?, pin: Pin?) {
-        bytes(claim.userId).text(host).text(username.orEmpty()).bytes(pin?.aik).bytes(pin?.list).bytes(claim.aik)
+        bytes(claim.userId).text(host).text(username.orEmpty()).bytes(pin?.aik).bytes(pin?.list)
+        list(pin?.removed.orEmpty()) { u16(it) }
+        bytes(claim.aik)
         list(claim.resets) { r -> bytes(FieldWriter().bytes(r.statement).bytes(r.signature).toByteArray()) }
         bytes(claim.list.list).bytes(claim.list.signature)
         list(claim.records) { bytes(it) }

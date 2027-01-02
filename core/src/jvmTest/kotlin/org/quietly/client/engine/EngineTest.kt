@@ -454,7 +454,9 @@ class EngineTest {
             assertEquals(n, starts(), "day $day")
             if (n > 1) assertEquals(Rules.REPEAT_MAX, a.count("deliveries WHERE session = (SELECT max(id) FROM sessions)"))
         }
-        assertEquals(20, a.db.query("SELECT d.content FROM deliveries d JOIN contents c ON c.id = d.content WHERE d.session = (SELECT max(id) FROM sessions) AND c.message >= ?", ids[5]) { it.int(0) }.size)
+// The newest ones. Among them may be the "hello" that went along with the first messages.
+        fun contents(where: String) = a.db.query("SELECT c.id FROM contents c WHERE c.user_id = ? $where ORDER BY c.id", chat) { it.long(0) }
+        assertEquals(contents("").takeLast(Rules.REPEAT_MAX), contents("AND c.id IN (SELECT content FROM deliveries WHERE session = (SELECT max(id) FROM sessions))"))
         a.engine.retry(ids.last())
         a.waitFor("the start that the user asked for") { starts() == 5 && a.count("outbox") == 0 }
         b.online()

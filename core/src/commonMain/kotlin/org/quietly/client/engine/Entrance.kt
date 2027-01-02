@@ -1,7 +1,6 @@
 package org.quietly.client.engine
 
 import org.quietly.client.api.ApiException
-import org.quietly.client.api.IdentityJson
 import org.quietly.client.api.NewAccount
 import org.quietly.client.api.ResetAccountJson
 import org.quietly.client.api.ResetJson
@@ -9,12 +8,16 @@ import org.quietly.client.api.RestoreJson
 import org.quietly.client.api.Server
 import org.quietly.client.api.ServerInfo
 import org.quietly.client.api.TokenHash
+import org.quietly.client.crypto.Change
+import org.quietly.client.crypto.ClaimedIdentity
 import org.quietly.client.crypto.CodeKind
 import org.quietly.client.crypto.Crypto
+import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.Pin
 import org.quietly.client.crypto.RecoveryStatus
 import org.quietly.client.crypto.SignedList
+import org.quietly.client.crypto.Standing
 import org.quietly.client.crypto.VerifiedIdentity
 import org.quietly.client.db.MessageStore
 import org.quietly.client.db.SqlDatabase
@@ -23,7 +26,7 @@ import org.quietly.client.api.PrekeysJson
 import kotlin.random.Random
 
 /** A recovery code that belongs to an account. Nothing was sent to the server yet. */
-class Recovered internal constructor(internal val code: ByteArray, internal val answer: IdentityJson, internal val verified: VerifiedIdentity) {
+class Recovered internal constructor(internal val code: ByteArray, internal val claim: ClaimedIdentity, internal val introToken: ByteArray?, internal val verified: VerifiedIdentity) {
     class Linked(val id: Int, val sinceMs: Long)
 
     /** The devices that may stay, without the lost main one. */
@@ -41,7 +44,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     fun codeOk(kind: CodeKind, text: String): Boolean = try {
         crypto.parseCode(kind, text)
         true
-    } catch (e: org.quietly.client.crypto.CryptoException) {
+    } catch (e: CryptoException) {
         false
     }
 
@@ -136,10 +139,23 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     internal suspend fun checkRecoveryHere(db: SqlDatabase, server: Server, code: String): Recovered {
         val account = Account(db, crypto)
         val recovery = crypto.parseCode(CodeKind.RECOVERY, code)
-        val answer = server.identity(account.userId!!)
-        val (status, verified) = crypto.checkRecovery(recovery, claimed(answer), server.host, account.username!!, Pin(account.aik!!, account.list!!))
+        val answer = claimed(server.identity(account.userId!!))
+        val mine = account.state()
+        val standing = try {
+            crypto.compareAccount(mine, answer).first
+        } catch (e: CryptoException) {
+            if (e.code != CryptoException.LIST_FORKED) throw e
+            null // two lists of one version, and the one that is signed next settles it
+        }
+        // Somebody has used an older account key for a reset. No list of ours can follow from that.
+        if (standing == Standing.PARTED) throw RecoveryRefused(RecoveryStatus.REPLACED)
+        // A server that was set back knows less than this computer.
+        val behind = standing == null || standing == Standing.SERVER_OLDER
+        val claim = if (behind) mine else answer
+        val pin = if (behind) null else Pin(account.aik!!, account.list!!, Ledger(db, crypto).removedDevices(account.userId!!))
+        val (status, verified) = crypto.checkRecovery(recovery, claim, server.host, account.username!!, pin)
         if (status != RecoveryStatus.CURRENT) throw RecoveryRefused(status)
-        return Recovered(recovery, answer, verified)
+        return Recovered(recovery, claim, account.introToken, verified)
     }
 
     /** Steps 1 and 2 of §3.5: finds the account and compares the code with it, without telling the server. */
@@ -149,7 +165,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val answer = server.user(username)
         val (status, verified) = crypto.checkRecovery(recovery, claimed(answer), server.host, username, null)
         if (status != RecoveryStatus.CURRENT) throw RecoveryRefused(status)
-        return Recovered(recovery, answer, verified)
+        return Recovered(recovery, claimed(answer), answer.introToken, verified)
     }
 
     /** This installation takes the place of the lost main device. [keep] are the linked devices that stay. */
@@ -157,17 +173,18 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         MessageStore(db) { it }
         val account = Account(db, crypto)
         val at = server.time()
-        val userId = Encoding.uuidToBytes(r.answer.userId)
-        val id = r.verified.list.nextDeviceId + SKIPPED
-        val device = fresh(userId, r.answer.aik, id, at)
+        val userId = r.claim.userId
+        val id = crypto.newDeviceId(r.claim.list.list, emptyList(), Change.RESTORE)
+        val device = fresh(userId, r.claim.aik, id, at)
         val gone = r.verified.list.devices.map { it.id }.filter { it !in keep }.distinct()
-        val list = crypto.nextList(r.code, crypto.accountKey(r.code).first, claimed(r.answer).list, at, listOf(device.record), gone, id, skip = true)
+        val list = crypto.nextList(r.code, r.claim.aik, r.claim.list, at, listOf(device.record), gone, id, Change.RESTORE)
         val keys = db.transaction {
-            account.fill(server, userId, r.username, id, r.code, r.answer.aik, device.self)
+            account.fill(server, userId, r.username, id, r.code, r.claim.aik, device.self)
+            account.keep(r)
             account.keepRecord(id, device.record)
             account.list = list.list
             account.listSignature = list.signature
-            account.introToken = r.answer.introToken
+            account.introToken = r.introToken
             // The old contact token is not known here, so there is a new one, and the first thing to do is to tell the server.
             account.contactToken = crypto.random(32)
             account.recoverySaved = 1
@@ -186,6 +203,19 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         finish(db, account)
     }
 
+    private fun Account.keep(r: Recovered) {
+        resets = r.claim.resets
+        keepIds(r.verified.list.devices.map { it.id })
+    }
+
+    /** With versions that go along only if the server turns out to be set back. Otherwise it gives them others. */
+    private fun Account.newTokens() {
+        introToken = crypto.random(32)
+        introVersion += TOKEN_STEP
+        contactToken = crypto.random(32)
+        contactVersion += TOKEN_STEP
+    }
+
     /**
      * New keys for the whole account: nobody who holds the old code or the old phone can use them (§3.6). Here they are
      * only made and stored. [finishReset] tells the server, and that must not happen before the new code is safe on the
@@ -195,26 +225,22 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         MessageStore(db) { it }
         val account = Account(db, crypto)
         val at = server.time()
-        val userId = Encoding.uuidToBytes(r.answer.userId)
-        val id = r.verified.list.nextDeviceId + SKIPPED
+        val userId = r.claim.userId
+        val id = crypto.newDeviceId(r.claim.list.list, emptyList(), Change.RESET)
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, _) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, id, at)
-        val old = crypto.accountKey(r.code).first
-        val list = crypto.nextList(recovery, old, claimed(r.answer).list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id, skip = true)
+        val list = crypto.nextList(recovery, r.claim.aik, r.claim.list, at, listOf(device.record), r.verified.list.devices.map { it.id }.distinct(), id, Change.RESET)
         val step = crypto.signReset(r.code, userId, aik, list.list)
         db.transaction {
             account.fill(server, userId, r.username, id, recovery, aik, device.self)
+            account.keep(r)
+            account.resets += step
             account.keepRecord(id, device.record)
-            account.resetOldKey = old
             account.list = list.list
             account.listSignature = list.signature
-            account.introToken = crypto.random(32)
-            account.contactToken = crypto.random(32)
+            account.newTokens()
             account.arrived = "RESTORED"
-            account.record = device.record
-            account.resetStatement = step.statement
-            account.resetSignature = step.signature
             account.unanswered = Account.RESET
             upkeep(db, account, server).addPrekeys(now())
         }
@@ -230,16 +256,13 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         val at = server.time()
         val userId = Encoding.uuidToBytes(account.userId!!)
         val oldCode = r?.code ?: checkNotNull(account.recovery) { "only the main device has the code" }
-        val old = account.aik!!
-        // Whoever did not hold the account key before may not know the newest list (§3.5).
-        val skip = account.recovery == null
-        val current = if (r != null) claimed(r.answer).list else account.signed
-        val info = crypto.listInfo(current.list)
-        val id = info.nextDeviceId + if (skip) SKIPPED else 0
+        val current = r?.claim ?: account.state()
+        val info = crypto.listInfo(current.list.list)
+        val id = crypto.newDeviceId(current.list.list, account.seenIds, Change.RESET)
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, _) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, id, at)
-        val list = crypto.nextList(recovery, old, current, at, listOf(device.record), info.devices.map { it.id }.distinct(), id, skip)
+        val list = crypto.nextList(recovery, current.aik, current.list, at, listOf(device.record), info.devices.map { it.id }.distinct(), id, Change.RESET)
         val step = crypto.signReset(oldCode, userId, aik, list.list)
         db.transaction {
             for (d in ledger.devicesOf(account.userId!!)) ledger.removeDevice(account.userId!!, d.id)
@@ -253,7 +276,8 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
                 """,
                 now(),
             )
-            account.resetOldKey = old
+            if (r != null) account.keep(r)
+            account.resets += step
             account.deviceId = id
             account.self = device.self
             account.recovery = recovery
@@ -266,16 +290,14 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.nextListSignature = null
             account.nextRestores = 0
             account.nextRecovery = null
-            account.introToken = crypto.random(32)
-            account.contactToken = crypto.random(32)
+            account.newTokens()
+            account.introPending = 0
             account.contactPending = 0
+            account.repairRefused = 0
             account.linkedNotice = 0
             account.linking = 0
             account.alarm = 0
             account.drainedAt = now()
-            account.record = device.record
-            account.resetStatement = step.statement
-            account.resetSignature = step.signature
             account.unanswered = Account.RESET
             upkeep(db, account, server).apply {
                 addPrekeys(now())
@@ -284,30 +306,36 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         }
     }
 
-    /** Sends the same bytes until an answer comes. Does nothing if there is no reset to finish. */
+    /**
+     * Sends the same bytes until an answer comes. Does nothing if there is no reset to finish. An [ApiException] says that
+     * these keys can never count.
+     */
     suspend fun finishReset(db: SqlDatabase, server: Server) {
         val account = Account(db, crypto)
         if (account.unanswered != Account.RESET) return
         server.info()
+        val step = account.resets.last()
         val body = db.transaction {
             val keys = db.query("SELECT upload FROM manifests ORDER BY id DESC LIMIT 1") { Json.decodeFromString(PrekeysJson.serializer(), it.blob(0).decodeToString()) }.single()
             ResetAccountJson(
-                ResetJson(account.resetStatement!!, account.resetSignature!!), account.list!!, account.listSignature!!, account.record!!,
+                ResetJson(step.statement, step.signature), account.list!!, account.listSignature!!, account.record(account.deviceId)!!,
                 keys.manifest, keys.manifestSignature, keys.oneTime, account.introToken!!, TokenHash(crypto.sha256(account.contactToken!!)),
             )
         }
-        if (!registered(server, account)) server.reset(account.signer(server.host), body)
+        var withPrekeys = true
+        if (!registered(server, account)) {
+            try {
+                server.reset(account.signer(server.host), body)
+            } catch (e: ApiException) {
+                if (e.status !in 400..499 || e.code == "rate_limited" || !upkeep(db, account, server).settle(account.state())) throw e
+                withPrekeys = false
+            }
+        }
         val state = server.accountState(account.signer(server.host), null)
         db.transaction {
             account.introVersion = state.introTokenVersion
             account.contactVersion = state.contactTokenVersion
-            db.execute(
-                "INSERT INTO resets (old_aik, body, self, device_id) VALUES (?, ?, ?, ?)",
-                account.resetOldKey, Json.encodeToString(ResetAccountJson.serializer(), body).encodeToByteArray(), account.self, account.deviceId,
-            )
-            account.resetStatement = null
-            account.resetSignature = null
-            finish(db, account)
+            if (withPrekeys && state.manifestId != 0L) finish(db, account) else account.unanswered = 0
         }
     }
 
@@ -348,7 +376,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.recoverySaved = 1
             account.arrived = "LINKED"
             account.drainedAt = now()
-            others.take(me.verified, SignedList(answer.list, answer.listSignature), answer.records)
+            others.take(me.verified, SignedList(answer.list, answer.listSignature), claimed(answer))
             others.hearContacts(grant, main = true)
             upkeep.addPrekeys(now())
         }
@@ -370,8 +398,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     }
 
     private companion object {
-        /** A device that did not hold the account key may not know the newest list, so its id leaves a gap (§3.5). */
-        const val SKIPPED = 99
+        const val TOKEN_STEP = 100
     }
 
     /** Identical bytes may be sent twice, so an answer that got lost is asked for once more. */

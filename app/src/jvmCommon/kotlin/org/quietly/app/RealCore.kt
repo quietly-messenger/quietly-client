@@ -202,6 +202,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
                 when (t) {
                     AccountTrouble.KEY_CHANGED -> Trouble.KEY_CHANGED
                     AccountTrouble.REMOVED -> Trouble.REMOVED
+                    AccountTrouble.NEEDS_CODE -> Trouble.NEEDS_CODE
                     null -> if (gap != null) Trouble.GAP else if (clock) Trouble.CLOCK else null
                 }
             }.collect { trouble.value = it }

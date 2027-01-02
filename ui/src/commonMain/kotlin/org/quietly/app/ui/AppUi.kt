@@ -223,7 +223,7 @@ class AppUi(
         closeOverlay()
         if (route is Route.Chat) {
             if (wide) {
-                stack.removeAll { it.route.pane == Pane.CHAT || it.route.pane == Pane.SIDE }
+                stack.removeAll { it.route.pane == Pane.CHAT || it.route.pane == Pane.SIDE || it.route is Route.Add }
             } else if (route.at == null) {
                 // From "New chat" or the search, back leads to the list and not through the form again.
                 val i = stack.indexOfFirst { it.route is Route.Search || it.route is Route.Add || it.route == Route.Requests }
@@ -253,16 +253,33 @@ class AppUi(
 
     /** False if there is nothing to go back to, and the system may close the app. */
     val canGoBack: Boolean
-        get() = overlay != null || stack.size > 1 && !(top.route as? Route.Making != null) && !(wide && top.route is Route.Chat)
+        get() = overlay != null || previous() != null
+
+    /** The page that "back" closes. An open chat stays where it is next to the list. */
+    private fun previous(): Page? = when {
+        stack.size < 2 || top.route is Route.Making -> null
+        wide && top.route is Route.Chat -> stack.drop(1).lastOrNull { it.route.pane == Pane.LIST }
+        else -> top
+    }
 
     fun back(): Boolean {
         if (overlay != null) {
             closeOverlay()
             return true
         }
-        if (!canGoBack) return false
-        stack.removeAt(stack.size - 1)
+        stack.remove(previous() ?: return false)
         return true
+    }
+
+    /** The arrow above the list: with several panes it does not close what is open in another one. */
+    fun backInList() {
+        if (!wide) back() else stack.drop(1).lastOrNull { it.route.pane == Pane.LIST }?.let(stack::remove)
+    }
+
+    /** With a list next to the chat, nobody needs the page with the requests once it is empty. */
+    suspend fun accept(chat: String) {
+        core.acceptRequest(chat)
+        if (wide && core.chats.value.orEmpty().none { it.request && it.id != chat }) stack.removeAll { it.route == Route.Requests }
     }
 
     /** Leaves a page that may no longer be on top. */

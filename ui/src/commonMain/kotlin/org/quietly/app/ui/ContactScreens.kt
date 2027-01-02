@@ -189,7 +189,7 @@ fun AddScreen(ui: AppUi, page: Page) {
         }
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.newChat, ui::back)
+        Bar(s.newChat, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             val f = found.value
             Form(bottom = 8.dp) {
@@ -253,7 +253,7 @@ fun MyQrScreen(ui: AppUi) {
     val name = (stage as? Stage.Open)?.me?.username.orEmpty()
     val qr by produceState<QrMatrix?>(null) { value = ui.core.myQr() }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.myQr, ui::back)
+        Bar(s.myQr, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             Form(Modifier.fillMaxWidth(), center = true) {
                 Qr(qr)

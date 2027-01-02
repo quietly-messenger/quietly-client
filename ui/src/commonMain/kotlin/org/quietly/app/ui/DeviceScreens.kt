@@ -25,7 +25,7 @@ fun DevicesScreen(ui: AppUi) {
     val now = LocalNow.current
     val main = devices.firstOrNull { it.thisOne }?.main == true
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.devices, ui::back)
+        Bar(s.devices, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             for (d in devices.sortedByDescending { it.main }) {
                 val name = when {
@@ -94,7 +94,7 @@ fun LinkDeviceScreen(ui: AppUi, page: Page) {
         }
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(if (state.value == Linking.Refused) "" else s.linkDevice, ui::back)
+        Bar(if (state.value == Linking.Refused) "" else s.linkDevice, ui::backInList)
         when (val st = state.value) {
             Linking.Scanning -> SoloForm {
                 Para(s.linkScanText)

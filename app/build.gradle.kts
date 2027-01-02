@@ -114,6 +114,8 @@ compose.desktop {
             targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Dmg, TargetFormat.Msi)
             packageName = if (quietlyDev) "quietly-dev" else "quietly"
             packageVersion = "0.1.0"
+            // From :app:suggestRuntimeModules, and jdk.crypto.ec, which TLS finds only while it runs.
+            modules("java.instrument", "java.management", "java.net.http", "java.sql", "jdk.crypto.ec", "jdk.unsupported")
             // Ships libquietly_crypto; Main points JNA at compose.application.resources.dir.
             appResourcesRootDir.set(layout.buildDirectory.dir("native-resources"))
         }
@@ -128,7 +130,10 @@ tasks.matching { it.name.startsWith("prepareAppResources") }.configureEach { dep
 // `./gradlew :app:run` is a development target; packages get the module only with -PquietlyDev.
 val devHttp by configurations.creating
 dependencies { devHttp(project(":dev-http")) }
-tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach { classpath += devHttp }
+tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
+    classpath += devHttp
+    environment("QUIETLY_ALLOW_INSECURE_LOCAL", "1")
+}
 
 tasks.matching { it.name == "run" || it.name.startsWith("package") || it.name.startsWith("createDistributable") }.configureEach {
     dependsOn(":core:buildCryptoNative")

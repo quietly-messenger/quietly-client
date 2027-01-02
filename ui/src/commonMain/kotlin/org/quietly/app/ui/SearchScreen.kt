@@ -131,7 +131,7 @@ fun SearchScreen(ui: AppUi, page: Page) {
     }
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
         val focus = rememberFocus(page.keep("fresh") { mutableStateOf(true) }.let { f -> f.value.also { f.value = false } })
-        SearchField(field, s.searchHint, s.back, { ui.back() }, focus, onClear = {
+        SearchField(field, s.searchHint, s.back, { ui.backInList() }, focus, onClear = {
             field.clearText()
             runCatching { focus.requestFocus() }
         })

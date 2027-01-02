@@ -263,7 +263,7 @@ fun RequestsScreen(ui: AppUi, page: Page) {
     val requests = all.orEmpty().filter { it.request }
     val s = Q.s
     Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-        Bar(s.requests, ui::back)
+        Bar(s.requests, ui::backInList)
         Scroll(Modifier.weight(1f).fillMaxWidth()) {
             Txt(s.requestsHint, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), Q.t.labelPlain, Q.c.ink2)
             for (c in requests) {

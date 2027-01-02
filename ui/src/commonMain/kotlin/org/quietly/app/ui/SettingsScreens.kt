@@ -27,7 +27,7 @@ import org.quietly.app.core.Stage
 
 @Composable
 private fun Page(title: String, ui: AppUi, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().background(Q.c.bg)) {
-    Bar(title, ui::back)
+    Bar(title, ui::backInList)
     Scroll(Modifier.weight(1f).fillMaxWidth(), content = content)
 }
 

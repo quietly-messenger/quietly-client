@@ -109,7 +109,7 @@ internal class Upkeep(
         val manifest = (db.query("SELECT max(id) FROM manifests") { it.longOrNull(0) }.single() ?: 0) + 1
         val spk = (db.query("SELECT max(spk_id) FROM manifests") { it.longOrNull(0) }.single() ?: 0) + 1
         val first = account.nextOneTime.coerceAtLeast(1)
-        val keys = crypto.newPrekeys(account.self!!, manifest, at, spk, first, Rules.ONE_TIME_BATCH)
+        val keys = crypto.newPrekeys(account.self!!, manifest, server.time(), spk, first, Rules.ONE_TIME_BATCH)
         account.nextOneTime = first + Rules.ONE_TIME_BATCH
         val json = upload(keys)
         db.execute(
@@ -142,7 +142,7 @@ internal class Upkeep(
         val recovery = account.recovery ?: return
         val info = account.listInfo()
         if (now() - info.issuedAtMs < Rules.LIST_REFRESH || account.nextList != null) return
-        publish(crypto.nextList(recovery, account.aik!!, account.signed, now(), emptyList(), emptyList(), info.devices.single { it.primary }.id))
+        publish(crypto.nextList(recovery, account.aik!!, account.signed, server.time(), emptyList(), emptyList(), info.devices.single { it.primary }.id))
     }
 
     /** Stored before it is sent: two different lists with one version would look like a fork to everybody. */

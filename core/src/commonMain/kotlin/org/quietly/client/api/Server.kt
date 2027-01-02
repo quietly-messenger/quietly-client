@@ -62,7 +62,11 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
     }
 
     /** How far the server's clock is ahead of this device. A wrong clock here must not stop signed requests. */
+    @kotlin.concurrent.Volatile
     private var clockOffset = 0L
+
+    /** The server's time, for everything that the server checks against its clock. */
+    fun time(): Long = nowMs() + clockOffset
 
     override fun close() = http.close()
 
@@ -197,7 +201,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
     // ---- plumbing ----
 
     private fun signed(s: Signer, method: String, path: String, body: ByteArray): Map<String, String> {
-        val at = nowMs() + clockOffset
+        val at = time()
         val (nonce, signature) = s.sign(method, path, at, body)
         return mapOf(
             "X-Quietly-Version" to Quietly.PROTOCOL_VERSION,

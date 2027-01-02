@@ -66,7 +66,8 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     suspend fun register(db: SqlDatabase, server: Server, username: String, invite: String?) {
         MessageStore(db) { it }
         val account = Account(db, crypto)
-        val at = now()
+        val info = server.info()
+        val at = server.time()
         val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
         val (aik, userId) = crypto.accountKey(recovery)
         val device = fresh(userId, aik, 1, at)
@@ -81,9 +82,9 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.contactVersion = 1
             account.unanswered = 1
             account.arrived = "NEW"
-            upkeep(db, account, server).addPrekeys(at)
+            upkeep(db, account, server).addPrekeys(now())
         }
-        val info = server.info()
+        // The challenge is good for a few minutes and the username is known by now.
         val work = crypto.registrationWork(info.pow.challenge, username, info.pow.bits)
         try {
             server.createAccount(
@@ -118,6 +119,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     /** Steps 1 and 2 of §3.5: finds the account and compares the code with it, without telling the server. */
     suspend fun checkRecovery(server: Server, username: String, code: String): Recovered {
         val recovery = crypto.parseCode(CodeKind.RECOVERY, code)
+        server.info()
         val answer = server.user(username)
         val (status, verified) = crypto.checkRecovery(recovery, claimed(answer), server.host, username, null)
         if (status != RecoveryStatus.CURRENT) throw RecoveryRefused(status)
@@ -128,7 +130,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     suspend fun restore(db: SqlDatabase, server: Server, r: Recovered, keep: Set<Int>) {
         MessageStore(db) { it }
         val account = Account(db, crypto)
-        val at = now()
+        val at = server.time()
         val userId = Encoding.uuidToBytes(r.answer.userId)
         val id = r.verified.list.nextDeviceId
         val device = fresh(userId, r.answer.aik, id, at)
@@ -143,7 +145,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.contactToken = crypto.random(32)
             account.recoverySaved = 1
             account.arrived = if (keep.isEmpty()) "RESTORED" else "RESTORED_WITH_DEVICES"
-            upkeep(db, account, server).addPrekeys(at)
+            upkeep(db, account, server).addPrekeys(now())
         }
         send(server, account) {
             server.restore(account.signer(server.host), RestoreJson(list.list, list.signature, device.record, keys.manifest, keys.manifestSignature, keys.oneTime))
@@ -161,7 +163,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
     suspend fun reset(db: SqlDatabase, server: Server, r: Recovered): String {
         MessageStore(db) { it }
         val account = Account(db, crypto)
-        val at = now()
+        val at = server.time()
         val userId = Encoding.uuidToBytes(r.answer.userId)
         val id = r.verified.list.nextDeviceId
         val (recovery, text) = crypto.newCode(CodeKind.RECOVERY)
@@ -176,7 +178,7 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.introToken = crypto.random(32)
             account.contactToken = crypto.random(32)
             account.arrived = "RESTORED"
-            upkeep(db, account, server).addPrekeys(at)
+            upkeep(db, account, server).addPrekeys(now())
         }
         send(server, account) {
             val answer = server.reset(

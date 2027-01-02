@@ -144,11 +144,17 @@ internal class Sender(
             if (c.sentBefore && !(Kind.repeats(c.kind) && movesOver)) continue
             if (!seal(d, person, session.id, c, startOver || session.recovery)) return Plan.Nothing
         }
-        return plannedLater(d)
+        return plannedLater(d, session)
     }
 
-    private fun plannedLater(d: Device): Plan {
-        val later = listOfNotNull(ledger.nextDue(d.userId, now()), d.helloDue?.takeIf { d.helloVersion < account.contactVersion }, d.startOverAt?.takeIf { d.startOver }).minOrNull()
+    private fun plannedLater(d: Device, session: StoredSession? = null): Plan {
+        val later = listOfNotNull(
+            // Nobody may have answered by then, and the first message needs a new session.
+            session?.info?.takeIf { it.initiator && !it.proven }?.let { it.fetchedAtMs + Rules.UNANSWERED + 1 },
+            ledger.nextDue(d.userId, now()),
+            d.helloDue?.takeIf { d.helloVersion < account.contactVersion },
+            d.startOverAt?.takeIf { d.startOver },
+        ).minOrNull()
         if (later != null) ledger.check(d.userId, d.id, maxOf(later, now() + 1))
         return Plan.Nothing
     }
@@ -226,7 +232,7 @@ internal class Sender(
         val token = (person.token ?: ledger.session(l.session)?.heldToken)?.takeIf { !l.rejected }
         val body = SubmitJson(
             RecipientJson(l.user, l.device), l.sealed, l.quiet,
-            if (token == null) now().let { at -> SubmitJson.Pow(at, crypto.introWork(at, Encoding.uuidToBytes(l.user), l.device, l.sealed, introBits())) } else null,
+            if (token == null) server.time().let { at -> SubmitJson.Pow(at, crypto.introWork(at, Encoding.uuidToBytes(l.user), l.device, l.sealed, introBits())) } else null,
         )
         try {
             val answer = server.submit(token ?: person.intro ?: return rejected(l, intro = true), body)

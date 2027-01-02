@@ -1,6 +1,7 @@
 package org.quietly.client.engine
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -17,7 +18,6 @@ import org.quietly.client.api.EnvelopeJson
 import org.quietly.client.api.Gap
 import org.quietly.client.api.Server
 import org.quietly.client.crypto.Crypto
-import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.SafetyDigits
 import org.quietly.client.db.ContactState
@@ -135,13 +135,18 @@ class Engine(
         upkeep.checkCounter()
         coroutineScope {
             val inbox = Channel<EnvelopeJson?>(Channel.UNLIMITED)
+            val drained = CompletableDeferred<Unit>()
             server.listen(account.signer(server.host), { acks ->
                 opened()
                 _connection.value = Connection.ONLINE
                 inbox.send(null)
-                launch { receive(inbox, acks) }
+                launch { receive(inbox, acks, drained) }
                 launch { send() }
-                launch { hourly() }
+                launch {
+                    // Old keys may still be needed by what waits on the server.
+                    drained.await()
+                    hourly()
+                }
             }) { frame ->
                 when (frame.type) {
                     "message" -> frame.envelope?.let { inbox.send(it) }
@@ -154,10 +159,11 @@ class Engine(
         }
     }
 
-    private suspend fun receive(inbox: Channel<EnvelopeJson?>, acks: Server.Acks) {
+    private suspend fun receive(inbox: Channel<EnvelopeJson?>, acks: Server.Acks, drained: CompletableDeferred<Unit>) {
         for (e in inbox) {
             if (e == null) {
                 fetch()
+                drained.complete(Unit)
             } else {
                 receiver.take(e)
                 acks.ack(listOf(e.id))
@@ -301,11 +307,11 @@ class Engine(
 
     fun safetyNumber(chat: String): SafetyDigits? = people.fingerprint(chat)?.let { crypto.safetyNumber(myFingerprint(), it) }
 
-    /** Null if this is no safety code at all. */
-    fun safetyMatches(chat: String, scanned: ByteArray): Boolean? = try {
-        people.fingerprint(chat)?.let { crypto.safetyMatches(scanned, myFingerprint(), it) }
-    } catch (e: CryptoException) {
-        null
+    /** Null if this is no safety code at all: our own shows what one looks like. */
+    fun safetyMatches(chat: String, scanned: ByteArray): Boolean? {
+        val own = safetyNumber(chat)?.qr ?: return null
+        if (scanned.size != own.size || scanned[0] != own[0]) return null
+        return crypto.safetyMatches(scanned, myFingerprint(), people.fingerprint(chat)!!)
     }
 
     // ---- writing ----
@@ -434,7 +440,7 @@ class Engine(
 
     /** Deletes the account on the server. Only the main device can. The caller erases this device afterwards. */
     suspend fun deleteAccount() {
-        val at = now()
+        val at = server.time()
         val recovery = checkNotNull(account.recovery) { "only the main device can delete the account" }
         server.deleteAccount(account.signer(server.host), DeleteAccountJson(at, crypto.signDelete(recovery, Encoding.uuidToBytes(me), at)))
     }

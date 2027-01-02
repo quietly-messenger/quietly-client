@@ -250,4 +250,116 @@ class EngineTest {
             assertEquals(org.quietly.client.crypto.RecoveryStatus.REPLACED, (refused as RecoveryRefused).status)
         }
     }
+
+    @Test
+    fun brokenSessionsAreReplacedAndNothingIsLost() {
+        val (a, b) = friends()
+        // B forgets how to read A, as after a fault in the storage.
+        b.db.execute("DELETE FROM sessions")
+        for (i in 1..4) a.engine.send(b.engine.me, "lost $i")
+        a.waitFor("sent") { a.messages(b.engine.me).filter { it.outgoing }.all { it.status >= MessageStatus.SENT } }
+        b.waitFor("a plan") { b.db.query("SELECT start_over FROM devices WHERE user_id = ?", a.engine.me) { it.int(0) }.single() == 1 }
+        Thread.sleep(1000)
+        assertFalse(b.texts(a.engine.me).any { it.startsWith("lost") })
+        // Nothing happens at once. The next message of the user starts a new session, and A sends again what had no receipt.
+        b.engine.send(a.engine.me, "ти писав?")
+        a.waitFor("text") { "ти писав?" in a.texts(b.engine.me) }
+        b.waitFor("the lost ones") { b.texts(a.engine.me).count { it.startsWith("lost") } == 4 }
+        a.waitFor("receipts") { a.messages(b.engine.me).filter { it.outgoing }.all { it.status == MessageStatus.DELIVERED } }
+        b.waitFor("receipts") { b.messages(a.engine.me).filter { it.outgoing }.all { it.status == MessageStatus.DELIVERED } }
+        for (i in 1..3) {
+            a.engine.send(b.engine.me, "a$i")
+            b.engine.send(a.engine.me, "b$i")
+        }
+        a.waitFor("b3") { "b3" in a.texts(b.engine.me) }
+        b.waitFor("a3") { "a3" in b.texts(a.engine.me) }
+    }
+
+    @Test
+    fun anOldCopyOfTheStoreNeverUsesItsSessionsToSend() {
+        var (a, b) = friends()
+        a.offline()
+        a.db.close()
+        val copy = java.nio.file.Files.readAllBytes(a.folder.resolve("q.db"))
+        a.open().load().online()
+        a.engine.send(b.engine.me, "after the copy")
+        b.waitFor("text") { "after the copy" in b.texts(a.engine.me) }
+        b.engine.send(a.engine.me, "seen")
+        a.waitFor("text") { "seen" in a.texts(b.engine.me) }
+        a.offline()
+        a.db.close()
+        java.nio.file.Files.write(a.folder.resolve("q.db"), copy)
+        a.open().load()
+        val old = a.db.query("SELECT id FROM sessions") { it.long(0) }.toSet()
+        a.engine.send(b.engine.me, "from the old copy")
+        a.online()
+        b.waitFor("text", 40) { "from the old copy" in b.texts(a.engine.me) }
+        assertTrue(a.db.query("SELECT d.session FROM deliveries d JOIN contents c ON c.id = d.content WHERE c.body LIKE '%from the old copy%'") { it.long(0) }.none { it in old })
+        b.engine.send(a.engine.me, "welcome back")
+        a.waitFor("text", 40) { "welcome back" in a.texts(b.engine.me) }
+        assertEquals(1, b.texts(a.engine.me).count { it == "after the copy" })
+    }
+
+    @Test
+    fun aFirstMessageThatNobodyAnswersStartsAgainAfterADay() {
+        val a = user("alice").online()
+        val b = user("bob")
+        val chat = a.startChat(b.name)
+        a.engine.send(chat, "є хто?")
+        a.waitFor("sent") { a.messages(chat).single().status == MessageStatus.SENT }
+        a.offline()
+        a.later = 25 * HOUR
+        a.restart().online()
+        a.waitFor("a second session") { a.db.query("SELECT count(*) FROM sessions") { it.int(0) }.single() == 2 }
+        a.waitFor("sent") { a.db.query("SELECT count(*) FROM outbox") { it.int(0) }.single() == 0 }
+        b.online()
+        b.waitFor("the request") { b.engine.store.requests().firstOrNull() }
+        Thread.sleep(1500)
+        assertEquals(listOf("є хто?"), b.texts(a.engine.me))
+        b.engine.accept(a.engine.me)
+        b.engine.send(a.engine.me, "я тут")
+        a.waitFor("answer") { "я тут" in a.texts(chat) }
+        a.waitFor("delivered") { a.messages(chat).first().status == MessageStatus.DELIVERED }
+    }
+
+    @Test
+    fun theContactTokenChangesAfterBlockingAndContactsGoOn() {
+        val (a, b) = friends()
+        val c = user("carol").online()
+        c.startChat(b.name)
+        c.engine.send(b.engine.me, "hi")
+        b.waitFor("request") { b.engine.store.requests().firstOrNull() }
+        b.engine.setBlocked(c.engine.me, true)
+        b.waitFor("the server knows") { b.db.query("SELECT count(*) FROM account WHERE key = 'contact_pending' AND value <> CAST('0' AS BLOB)") { it.int(0) }.single() == 0 }
+        b.engine.send(a.engine.me, "новий ключ доставки")
+        a.waitFor("new token") { a.db.query("SELECT token_ver FROM contacts WHERE user_id = ?", b.engine.me) { it.int(0) }.single() == 2 }
+        a.engine.send(b.engine.me, "працює")
+        b.waitFor("text") { "працює" in b.texts(a.engine.me) }
+    }
+
+    @Test
+    fun nobodyIsToldThatTheyExist() {
+        val a = user("alice").online()
+        val e = kotlin.runCatching { a.startChat("nobody_at_all") }.exceptionOrNull()
+        assertEquals("user_not_found", (e as org.quietly.client.api.ApiException).code)
+    }
+
+    @Test
+    fun usedAndOldPrekeysAreReplaced() {
+        val (a, b) = friends()
+        a.offline()
+        a.later = 3 * DAY + HOUR
+        a.restart().online()
+        a.waitFor("new keys") { a.db.query("SELECT count(*) FROM manifests WHERE upload IS NULL") { it.int(0) }.single() == 2 }
+        a.offline()
+        a.later = 7 * DAY + 2 * HOUR
+        a.restart().online()
+        a.waitFor("the first ones are gone") { a.db.query("SELECT min(id) FROM manifests") { it.int(0) }.single() > 1 }
+        val c = user("carol").online()
+        c.startChat(a.name)
+        c.engine.send(a.engine.me, "hello")
+        a.waitFor("request") { a.engine.store.requests().firstOrNull() }
+        b.engine.send(a.engine.me, "still here")
+        a.waitFor("text") { "still here" in a.texts(b.engine.me) }
+    }
 }

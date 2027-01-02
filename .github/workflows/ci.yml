@@ -37,3 +37,35 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build the Android APK
         run: ./gradlew --no-daemon :app:assembleDebug
+  device:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Allow KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the tests before the emulator starts
+        run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest
+      - name: Run the tests on an emulator
+        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest
+      - name: Show what the tests printed
+        if: always()
+        run: find tools -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-reports
+          path: |
+            emulator.log
+            tools/phone-check/build/outputs/androidTest-results/
+            tools/phone-check/build/reports/androidTests/

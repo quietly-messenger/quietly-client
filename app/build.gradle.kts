@@ -136,7 +136,9 @@ tasks.matching { it.name.startsWith("prepareAppResources") }.configureEach { dep
 val devHttp by configurations.creating
 dependencies { devHttp(project(":dev-http")) }
 tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
-    classpath += devHttp
+    inputs.files(devHttp)
+    // Compose sets the class path after this block, so it is added to at the last moment.
+    doFirst { classpath += devHttp }
     environment("QUIETLY_ALLOW_INSECURE_LOCAL", "1")
 }
 

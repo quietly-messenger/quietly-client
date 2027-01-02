@@ -731,6 +731,19 @@ class Strings(val english: Boolean) {
         "На комп’ютері відкрий Quietly, вибери «Уже маю акаунт», потім «Прив’язати до телефона» і наведи камеру на код.",
         "Open Quietly on the computer, choose “I have an account”, then “Link to your phone”, and point the camera at the code.",
     )
+    val linkPasteText = t(
+        "На новому пристрої вибери «Уже маю акаунт», потім «Прив’язати», скопіюй код і встав його сюди.",
+        "On the new device choose “I have an account”, then “Link”, copy the code and paste it here.",
+    )
+    val linkCode = t("Код нового пристрою", "Code of the new device")
+    val copyCode = t("Скопіювати код", "Copy the code")
+    val linkServer = t("Твій сервер", "Your server")
+    val linkServerText = t("Сервер, на якому твій акаунт. Телефон показує адресу поруч із кодом відновлення.", "The server with your account. Your phone shows the address next to the recovery code.")
+    val changeServer = t("Інший сервер", "Another server")
+    val linkExpired = t("Час цього коду минув. Відкрий новий.", "This code has expired. Open a new one.")
+    val linkUsed = t("Цим кодом міг скористатися хтось інший. Нічого не прив’язано, відкрий новий код.", "Somebody else may have used this code. Nothing was linked, open a new code.")
+    val linkOtherServer = t("Цей код для іншого сервера.", "This code is for another server.")
+    val tooManyDevices = t("Більше пʼяти пристроїв не можна. Спершу відв’яжи зайвий.", "Five devices are the limit. Remove one first.")
     val computerLinked = t("Комп’ютер прив’язано", "Computer linked")
     fun removeDeviceAsk(name: String) = t("Відв’язати «$name»?", "Remove “$name”?")
     val removeDeviceText = t(

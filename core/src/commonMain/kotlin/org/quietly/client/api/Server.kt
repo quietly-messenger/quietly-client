@@ -156,6 +156,20 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
 
     private fun write(id: ByteArray, key: ByteArray) = mapOf(OBJECT to Encoding.b64url(id), "X-Quietly-Write-Key" to Encoding.b64url(key))
 
+    // ---- the mailbox for linking a device. Whoever knows its id may use it (§12) ----
+
+    suspend fun putLink(id: ByteArray, field: String, data: ByteArray) =
+        send(HttpMethod.Put, "/v2/link/$field", data, null, mapOf(LINK to Encoding.b64url(id)), ContentType.Application.OctetStream) { }
+
+    /** Null as long as the other side has not written it. */
+    suspend fun getLink(id: ByteArray, field: String): ByteArray? = try {
+        send(HttpMethod.Get, "/v2/link/$field", null, null, mapOf(LINK to Encoding.b64url(id))) { capped(it) }
+    } catch (e: ApiException) {
+        if (e.code != "not_found") throw e
+        null
+    }
+    suspend fun deleteLink(id: ByteArray) = send(HttpMethod.Delete, "/v2/link", null, null, mapOf(LINK to Encoding.b64url(id))) { }
+
     // ---- sockets ----
 
     /** The sending side of an open socket. */
@@ -317,6 +331,7 @@ class Server(val url: ServerUrl, engine: HttpClientEngine, private val nowMs: ()
         private const val PING_MS = 30_000L
         private const val CLOSE_MS = 500L
         private const val TOKEN = "X-Quietly-Delivery-Token"
+        private const val LINK = "X-Quietly-Link"
         private const val OBJECT = "X-Quietly-Object"
 
         val JSON = Json {

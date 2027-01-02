@@ -83,7 +83,16 @@ class Account(private val db: SqlDatabase, private val crypto: Crypto) {
     var resetOldKey by Blob("reset_old")
     var record by Blob("record")
     var arrived by Text("arrived")
+    /** A device that joined the account and that the user has not seen yet. */
     var linkedNotice by Number("linked_notice")
+
+    /** The device that was linked from here last, until it has shown that it arrived. */
+    var linking by Number("linking")
+    var linkingSince by Number("linking_since")
+
+    /** The list in [nextList] makes this device the main one: 1. */
+    var nextRestores by Number("next_restores")
+    var nextRecovery by Blob("next_recovery")
 
     /** When prekeys were uploaded again because the server had older ones. */
     var healedAt by Number("healed_at")

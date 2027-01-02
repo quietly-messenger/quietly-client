@@ -99,7 +99,7 @@ internal class Talk(private val core: RealCore, private val s: Session, private 
     override suspend fun find(query: String) = s.use(emptyList()) { store.search(query, chat = chat).map { it.message.id.toString() } }
 
     override fun read() {
-        s.scope.launch { store.page(chat, limit = 1).lastOrNull()?.let { store.markRead(chat, it.id) } }
+        s.scope.launch { store.page(chat, limit = 1).lastOrNull()?.let { s.engine.markRead(chat, it.id) } }
     }
 
     override fun saveDraft(text: String) {

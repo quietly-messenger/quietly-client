@@ -36,6 +36,8 @@ import org.quietly.app.core.Pick
 import org.quietly.app.core.PinKind
 import org.quietly.app.core.Stage
 import org.quietly.app.ui.AppUi
+import org.quietly.client.api.Server
+import org.quietly.client.api.ServerUrl
 import org.quietly.client.crypto.JnaLibrary
 import org.quietly.client.lock.BiometricKeys
 import org.quietly.client.lock.PhoneKeys
@@ -152,6 +154,9 @@ class PhoneTest {
     fun registerWriteLockAndSearch() = runBlocking<Unit> {
         assumeTrue("QUIETLY_PHONE_SERVER is not set", server != null)
         waitFor("the start") { core.stage.value != Stage.Starting }
+        // First of all without the app's own words for errors.
+        val url = ServerUrl.parse(server!!, context.quietly.device.addressRule)
+        Server(url, context.quietly.device.httpEngine(url), System::currentTimeMillis).use { it.info() }
         val n = java.lang.Long.toString(System.currentTimeMillis(), 36)
         val me = "olena_$n"
         val f = Friend("denys_$n").also { friend = it }

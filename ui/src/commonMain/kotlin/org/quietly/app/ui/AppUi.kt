@@ -333,7 +333,11 @@ class AppUi(
         Problem.CODE_REPLACED -> strings.codeReplaced
         Problem.NO_PUSH_APP -> strings.noPushApp
         Problem.BAD_CODE -> strings.notQuietlyCode
-        Problem.EXPIRED, Problem.NOT_FOUND, Problem.CODE_OTHER_USER, Problem.OTHER -> strings.failed
+        Problem.EXPIRED -> strings.linkExpired
+        Problem.CODE_USED -> strings.linkUsed
+        Problem.OTHER_SERVER -> strings.linkOtherServer
+        Problem.TOO_MANY_DEVICES -> strings.tooManyDevices
+        Problem.NOT_FOUND, Problem.CODE_OTHER_USER, Problem.OTHER -> strings.failed
     }
 
     /** After an account exists on this device: a passphrase on a computer, then the PIN, then [next]. */

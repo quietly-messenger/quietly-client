@@ -73,7 +73,7 @@ internal class Media(
 
     /** Files without a message are left over from a crash, or from a message that was deleted at the wrong moment. */
     fun tidy() {
-        val used = store.attachmentFiles()
+        val used = store.attachmentFiles() + db.query("SELECT file FROM own_files WHERE file IS NOT NULL") { it.text(0) }
         vault.names().filter { it !in used }.forEach(vault::delete)
     }
 
@@ -81,21 +81,27 @@ internal class Media(
 
     /** Encrypts into a file of its own. */
     fun lockAway(p: Parcel, position: Int): Attachment {
+        val locked = encrypt(p.size, p.pieces)
+        return Attachment(
+            position, p.kind, AttachmentState.UPLOADING, p.size, p.mime, p.name, p.width, p.height, p.thumb,
+            key = locked.key, digest = locked.digest, file = locked.file, writeKey = crypto.random(32),
+        )
+    }
+
+    private class Locked(val file: String, val key: ByteArray, val digest: ByteArray)
+
+    private fun encrypt(size: Long, pieces: (take: (ByteArray) -> Unit) -> Unit): Locked {
         val file = newId(crypto)
         try {
-            val (key, digest) = crypto.encryptFile(p.size).use { stream ->
+            return crypto.encryptFile(size).use { stream ->
                 vault.append(file).use { out ->
-                    p.pieces { piece -> for (part in cut(piece)) out.write(stream.update(part)) }
+                    pieces { piece -> for (part in cut(piece)) out.write(stream.update(part)) }
                     val (rest, digest) = stream.finish()
                     out.write(rest)
                     out.finish()
-                    stream.key to digest
+                    Locked(file, stream.key, digest)
                 }
             }
-            return Attachment(
-                position, p.kind, AttachmentState.UPLOADING, p.size, p.mime, p.name, p.width, p.height, p.thumb,
-                key = key, digest = digest, file = file, writeKey = crypto.random(32),
-            )
         } catch (e: Throwable) {
             vault.delete(file)
             throw e
@@ -263,43 +269,130 @@ internal class Media(
 
     private suspend fun upload(j: Job) {
         val a = j.attachment
-        val key = a.writeKey!!
-        val size = crypto.objectSize(a.size)
-        var id = a.objectId?.let(Encoding::fromB64url)
+        val done = push(
+            j.message.chat, a.file!!, a.size, a.writeKey!!, a.objectId,
+            named = { id, until -> set(j, "object_id", id) && set(j, "expires_at", until) },
+            moved = { progress(j, it) },
+        )
+        if (done) finished(j)
+    }
+
+    /** Uploads an encrypted file for [user], or what is missing of it. False if it is not wanted any more or has to wait. */
+    private suspend fun push(
+        user: String, file: String, plainSize: Long, key: ByteArray, objectId: String?,
+        named: (id: String, until: Long) -> Boolean, moved: (Long) -> Boolean,
+    ): Boolean {
+        val size = crypto.objectSize(plainSize)
+        var id = objectId?.let(Encoding::fromB64url)
         val have = HashSet<Int>()
         if (id != null) {
             try {
                 val answer = server.parts(id, key)
                 have += answer.have
-                if (answer.complete) return finished(j)
+                if (answer.complete) return true
             } catch (e: ApiException) {
                 if (e.status != 404) throw e
                 id = null // it was not finished in time, and the server has forgotten it
             }
         }
         if (id == null) {
-            val token = people.find(j.message.chat)?.token ?: return
+            val token = people.find(user)?.token ?: return false
             val answer = try {
-                server.newAttachment(token, NewAttachment(j.message.chat, size, crypto.sha256(key)))
+                server.newAttachment(token, NewAttachment(user, size, crypto.sha256(key)))
             } catch (e: ApiException) {
                 // Their token changed. This goes on when the next "hello" brings the new one.
-                if (e.code == "delivery_rejected") people.set(j.message.chat, "token", null)
+                if (e.code == "delivery_rejected") people.set(user, "token", null)
                 throw e
             }
             id = answer.id
-            if (!set(j, "object_id", Encoding.b64url(id))) return
-            set(j, "expires_at", answer.expiresAt)
+            if (!named(Encoding.b64url(id), answer.expiresAt)) return false
         }
         val part = server.info().limits.attachmentPartBytes.coerceIn(1, 4 * 1024 * 1024)
         val parts = ((size + part - 1) / part).toInt()
         for (n in 0 until parts) {
             if (n in have) continue
             val from = n.toLong() * part
-            server.putPart(id, key, n, vault.read(a.file!!, from, minOf(part.toLong(), size - from).toInt()))
-            if (!progress(j, minOf((n + 1L) * part, size))) return // the message is gone
+            server.putPart(id, key, n, vault.read(file, from, minOf(part.toLong(), size - from).toInt()))
+            if (!moved(minOf((n + 1L) * part, size))) return false // the message is gone
         }
         server.completeAttachment(id, key)
-        finished(j)
+        return true
+    }
+
+    // ---- the copies for the other devices of this account ----
+
+    private class Copy(val content: Long, val position: Int, val file: String, val size: Long, val writeKey: ByteArray, val objectId: String?, val tries: Int)
+
+    /**
+     * Own devices get an object of their own, with a new key: otherwise the server would see one object fetched by both
+     * sides of a conversation (§10.2). Starts when the contact's is complete.
+     */
+    suspend fun copies(): Long? {
+        while (true) {
+            val waiting = db.query(
+                """
+                SELECT c.id, c.copy_of FROM contents c WHERE c.ready = 0 AND c.copy_of IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.message = c.copy_of AND a.state <> ${AttachmentState.READY.ordinal}) ORDER BY c.id
+                """,
+            ) { it.long(0) to it.long(1) }
+            for ((content, message) in waiting) again(content, message)
+            val copy = db.query("SELECT content, position, file, size, write_key, object_id, tries FROM own_files WHERE done = 0 AND next_try <= ? ORDER BY content, position LIMIT 1", now()) {
+                Copy(it.long(0), it.int(1), it.text(2), it.long(3), it.blob(4), if (it.isNull(5)) null else it.text(5), it.int(6))
+            }.firstOrNull() ?: return db.query("SELECT min(next_try) FROM own_files WHERE done = 0") { it.longOrNull(0) }.single()
+            fun set(column: String, value: Any?) = db.execute("UPDATE own_files SET $column = ? WHERE content = ? AND position = ?", value, copy.content, copy.position) > 0
+            try {
+                val done = push(
+                    people.me, copy.file, copy.size, copy.writeKey, copy.objectId,
+                    named = { id, until -> set("object_id", id) && set("expires_at", until) },
+                    moved = { db.query("SELECT 1 FROM own_files WHERE content = ?", copy.content) { true }.isNotEmpty() },
+                )
+                if (done) copied(copy) else vault.delete(copy.file)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e !is ApiException && !offline(e)) throw e
+                db.transaction {
+                    set("tries", copy.tries + 1)
+                    set("next_try", now() + ((e as? ApiException)?.retryAfterSeconds?.times(1000) ?: BACK_OFF[minOf(copy.tries, BACK_OFF.size - 1)]))
+                }
+            }
+        }
+    }
+
+    /** Encrypts what is not encrypted for the copy yet. */
+    private fun again(content: Long, message: Long) {
+        for (a in store.message(message)?.attachments.orEmpty()) {
+            if (db.query("SELECT 1 FROM own_files WHERE content = ? AND position = ?", content, a.position) { true }.isNotEmpty()) continue
+            val locked = encrypt(a.size) { take -> check(unlock(a, take)) { "a file of this device cannot be read" } }
+            val there = db.transaction {
+                db.query("SELECT 1 FROM contents WHERE id = ?", content) { true }.isNotEmpty().also {
+                    if (it) db.execute(
+                        "INSERT INTO own_files (content, position, file, size, enc_key, digest, write_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        content, a.position, locked.file, a.size, locked.key, locked.digest, crypto.random(32),
+                    )
+                }
+            }
+            if (!there) vault.delete(locked.file)
+        }
+    }
+
+    private fun copied(copy: Copy) {
+        db.transaction {
+            db.execute("UPDATE own_files SET done = 1, file = NULL WHERE content = ? AND position = ?", copy.content, copy.position)
+            val (body, message) = db.query("SELECT body, copy_of FROM contents WHERE id = ? AND ready = 0", copy.content) { it.text(0) to it.long(1) }.firstOrNull() ?: return@transaction
+            val attachments = store.message(message)?.attachments ?: return@transaction
+            val done = db.query("SELECT position, object_id, enc_key, digest, expires_at FROM own_files WHERE content = ? AND done = 1 ORDER BY position", copy.content) { r ->
+                val a = attachments.first { it.position == r.int(0) }
+                Attachment(a.position, a.kind, a.state, a.size, a.mime, a.name, a.width, a.height, a.thumb, r.long(4), r.text(1), r.blob(2), r.blob(3))
+            }
+            if (done.size < attachments.size) return@transaction
+            val full = Server.JSON.parseToJsonElement(body) as JsonObject
+            val inner = JsonObject(mapOf("att" to JsonArray(done.map(::pointer))) + (full["c"] as JsonObject))
+            db.execute("UPDATE contents SET body = ?, ready = 1, due = ? WHERE id = ?", JsonObject(full + ("c" to inner)).toString(), now(), copy.content)
+            ledger.check(people.me, null, now())
+        }
+        vault.delete(copy.file)
+        uploaded()
     }
 
     private fun finished(j: Job) {
@@ -320,6 +413,7 @@ internal class Media(
     /** What the server still has of a message that is about to be deleted here. */
     fun trash(message: Long) {
         db.execute("INSERT OR IGNORE INTO trash (object_id, write_key) SELECT object_id, write_key FROM attachments WHERE message = ? AND object_id IS NOT NULL AND write_key IS NOT NULL", message)
+        db.execute("INSERT OR IGNORE INTO trash (object_id, write_key) SELECT object_id, write_key FROM own_files WHERE object_id IS NOT NULL AND content IN (SELECT id FROM contents WHERE copy_of = ?)", message)
     }
 
     private suspend fun clearTrash() {

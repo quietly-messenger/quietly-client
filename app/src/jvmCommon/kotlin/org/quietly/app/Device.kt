@@ -18,6 +18,9 @@ interface Device {
     val folder: Path
     val databases: SqlDatabases
     val phone: Boolean
+
+    /** What this device is called when it joins an account. Only the user's own main device gets to see it. */
+    val name: String
     val phoneKeys: PhoneKeys? get() = null
     val biometricKeys: BiometricKeys? get() = null
     val clock: LockClock

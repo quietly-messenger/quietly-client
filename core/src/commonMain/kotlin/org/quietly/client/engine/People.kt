@@ -42,10 +42,12 @@ internal fun claimed(a: IdentityJson) = ClaimedIdentity(
 )
 
 /** Contacts as the protocol sees them: pinned keys, device lists and tokens (PROTOCOL.md §3). */
-internal class People(private val ledger: Ledger, private val store: MessageStore, private val crypto: Crypto, private val host: String, private val now: () -> Long) {
+internal class People(private val ledger: Ledger, private val account: Account, private val store: MessageStore, private val crypto: Crypto, private val host: String, private val now: () -> Long) {
     private val db get() = ledger.db
+    val me: String get() = account.userId!!
 
-    fun find(userId: String): Person? = db.query(
+    /** Also for this account itself, whose other devices get messages like anybody else. */
+    fun find(userId: String): Person? = if (userId == account.userId) myself() else db.query(
         "SELECT state, verified_at IS NOT NULL, aik, list, list_ref, stopped, gone, token, token_ver, intro, looked_up FROM contacts WHERE user_id = ?",
         userId,
     ) {
@@ -54,6 +56,11 @@ internal class People(private val ledger: Ledger, private val store: MessageStor
             it.blobOrNull(7), it.long(8), it.blobOrNull(9), it.long(10),
         )
     }.firstOrNull()
+
+    private fun myself() = Person(
+        account.userId!!, ContactState.ACCEPTED, verified = true, account.aik, account.list, account.list?.let { crypto.listInfo(it).ref }, stopped = false, gone = false,
+        account.contactToken, account.contactVersion, account.introToken, now(),
+    )
 
     /** Checks an answer. For a contact it has to follow from the pinned key and list. */
     fun check(answer: IdentityJson, username: String?): Checked {

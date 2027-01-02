@@ -51,6 +51,7 @@ internal object Rules {
     const val GRACE = 3 * DAY
     const val ONE_TIME_KEEP = 48 * HOUR
     const val ONE_TIME_BATCH = 32
+    const val LINK_WAIT = 15 * MINUTE
     const val LIST_REFRESH = 30 * DAY
 }
 
@@ -142,6 +143,11 @@ internal class Ledger(val db: SqlDatabase, private val crypto: Crypto) {
             it.int(11), it.bool(12), it.longOrNull(13), it.long(14), it.long(15), it.long(16), it.longOrNull(17), it.long(18),
         )
     }
+
+    /** Contacts that wait for something and of whom only another own device has told. */
+    fun unknownDevices(before: Long): List<String> = db.query(
+        "SELECT DISTINCT c.user_id FROM contents c JOIN contacts p ON p.user_id = c.user_id WHERE p.list_ref IS NULL AND p.looked_up < ?", before,
+    ) { it.text(0) }
 
     fun set(d: Device, column: String, value: Any?) {
         db.execute("UPDATE devices SET $column = ? WHERE user_id = ? AND device_id = ?", value, d.userId, d.id)

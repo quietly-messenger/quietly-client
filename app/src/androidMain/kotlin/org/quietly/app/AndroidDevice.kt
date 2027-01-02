@@ -56,6 +56,7 @@ class AndroidDevice(private val app: Context) : Device {
     override val folder = app.noBackupFilesDir.toPath().resolve("quietly")
     override val databases = AndroidDatabase
     override val phone = true
+    override val name: String get() = Build.MODEL.orEmpty()
     override val phoneKeys = AndroidPhoneKeys(app)
     override val biometricKeys = AndroidBiometricKeys(app)
     override val clock = AndroidLockClock(app)

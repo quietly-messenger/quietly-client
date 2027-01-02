@@ -93,6 +93,9 @@ val buildCryptoNative by tasks.registering(Exec::class) {
 }
 
 tasks.named<Test>("jvmTest") {
+    // Most of the time they wait for a server, and no class shares anything with another one.
+    maxParallelForks = 3
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     dependsOn(buildCryptoNative)
     systemProperty("jna.library.path", nativeDir.dir("build").asFile.absolutePath)
 }

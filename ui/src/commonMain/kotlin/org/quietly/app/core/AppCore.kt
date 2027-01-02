@@ -126,7 +126,7 @@ sealed interface Answer<out T> {
     data class No(val why: Problem) : Answer<Nothing>
 }
 
-enum class Problem { NETWORK, LIMIT, NOT_FOUND, TAKEN, INVITE, CLOSED, YOURSELF, VERSION, NOT_SECURE, CODE_REPLACED, CODE_OTHER_USER, BAD_CODE, EXPIRED, NO_PUSH_APP, OTHER }
+enum class Problem { NETWORK, LIMIT, NOT_FOUND, TAKEN, INVITE, CLOSED, YOURSELF, VERSION, NOT_SECURE, CODE_REPLACED, CODE_OTHER_USER, BAD_CODE, EXPIRED, CODE_USED, OTHER_SERVER, TOO_MANY_DEVICES, NO_PUSH_APP, OTHER }
 
 enum class ScanResult { VERIFIED, DIFFERENT, NOT_OURS, FAILED }
 
@@ -245,7 +245,8 @@ data class RestoreOffer(val linked: List<DeviceItem>, val oldPhone: Int)
 
 sealed interface NewDevice {
     data object Preparing : NewDevice
-    data class Code(val qr: QrMatrix) : NewDevice
+    /** [text] is the same as the code, for a main device without a camera. */
+    data class Code(val qr: QrMatrix, val text: String) : NewDevice
     data class Digits(val digits: String, val username: String) : NewDevice
     data object Linked : NewDevice
     data class Failed(val why: Problem) : NewDevice
@@ -268,7 +269,7 @@ interface Entry {
     suspend fun restoreWithNewKeys(): Answer<Unit>
 
     /** This device shows a code and waits. */
-    fun waitForLink(): Flow<NewDevice>
+    fun waitForLink(server: String): Flow<NewDevice>
     suspend fun linkConfirm(same: Boolean)
 
     /** After registration, restore or linking: the account opens once passphrase and PIN are set. */

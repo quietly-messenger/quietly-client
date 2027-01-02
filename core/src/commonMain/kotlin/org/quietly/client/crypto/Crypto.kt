@@ -96,6 +96,13 @@ class Envelope(val inner: ByteArray, val userId: ByteArray, val deviceId: Int, v
 class Choice(val index: Int?, val delete: List<Int>)
 class SafetyDigits(val digits: String, val qr: ByteArray)
 
+/** What the new device shows as a QR code, and what it puts into the mailbox [id]. */
+class LinkCode(val state: ByteArray, val offer: ByteArray, val qr: ByteArray, val id: ByteArray)
+class LinkHello(val state: ByteArray, val digits: String, val userId: ByteArray, val aik: ByteArray, val username: String, val reveal: ByteArray)
+
+/** A device that has just become part of an account. */
+class Joined(val self: ByteArray, val record: ByteArray, val deviceId: Int, val verified: VerifiedIdentity)
+
 enum class CodeKind(val code: Int) { RECOVERY(1), INVITE(2) }
 enum class RecoveryStatus { FOREIGN, REPLACED, CURRENT }
 
@@ -270,6 +277,38 @@ class Crypto(private val library: CryptoLibrary) {
         bytes() // transcript, only for the library's own choice
         SessionInfo(raw, user, device, ident, tag, initiator, generation, bytes(), flag(), flag(), flag(), flag(), u64(), u64(), u64())
     }
+
+    /** A list version as a pin, for a contact of whom another own device has told only that. */
+    fun pinnedVersion(version: Long): ByteArray = ByteArray(4) { (version ushr (24 - 8 * it)).toByte() }
+
+    // ---- linking (§12) ----
+    // Every state is stored before what comes with it is sent, and used once.
+
+    fun linkOffer(deviceKeys: ByteArray, deviceName: String, host: String): LinkCode =
+        call("link_offer_new", 16384, { bytes(deviceKeys).text(deviceName).text(host) }) { LinkCode(bytes(), bytes(), bytes(), bytes()) }
+
+    /** The mailbox that a scanned code belongs to. */
+    fun linkMailbox(scanned: ByteArray, host: String): ByteArray = call("link_code_read", write = { bytes(scanned).text(host) }) { bytes() }
+    fun linkDeviceName(scanned: ByteArray, host: String, offer: ByteArray): String =
+        call("link_offer_open", write = { bytes(scanned).text(host).bytes(offer) }) { text() }
+    fun linkHello(scanned: ByteArray, offer: ByteArray, userId: ByteArray, aik: ByteArray, username: String, host: String): Pair<ByteArray, ByteArray> =
+        call("link_hello_new", 32768, { bytes(scanned).bytes(offer).bytes(userId).bytes(aik).text(username).text(host) }) { bytes() to bytes() }
+    fun openLinkHello(state: ByteArray, hello: ByteArray): LinkHello =
+        call("link_hello_open", 32768, { bytes(state).bytes(hello) }) { LinkHello(bytes(), text(), bytes(), bytes(), text(), bytes()) }
+    fun openLinkReveal(state: ByteArray, reveal: ByteArray): Pair<ByteArray, String> =
+        call("link_reveal_open", 32768, { bytes(state).bytes(reveal) }) { bytes() to text() }
+    fun linkRecord(state: ByteArray, deviceId: Int, nowMs: Long): ByteArray =
+        call("link_record", 16384, { bytes(state).u16(deviceId).u64(nowMs) }) { bytes() }
+    fun linkGrant(state: ByteArray, content: ByteArray): ByteArray = call("link_grant_new", content.size + 70_000, { bytes(state).bytes(content) }) { bytes() }
+    fun openLinkGrant(state: ByteArray, grant: ByteArray): ByteArray = call("link_grant_open", grant.size + 4096, { bytes(state).bytes(grant) }) { bytes() }
+
+    /** Checks the server's answer about the account against what the main device said about itself. */
+    fun finishLink(deviceKeys: ByteArray, state: ByteArray, claim: ClaimedIdentity): Joined = call("link_finish", 65536, {
+        bytes(deviceKeys).bytes(state).bytes(claim.aik)
+        list(claim.resets) { r -> bytes(FieldWriter().bytes(r.statement).bytes(r.signature).toByteArray()) }
+        bytes(claim.list.list).bytes(claim.list.signature)
+        list(claim.records) { bytes(it) }
+    }) { Joined(bytes(), bytes(), u16(), identity()) }
 
     // ---- attachments ----
 

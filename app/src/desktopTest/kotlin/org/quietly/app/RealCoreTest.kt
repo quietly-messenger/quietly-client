@@ -5,7 +5,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.quietly.app.core.Answer
 import org.quietly.app.core.Conversation
+import org.quietly.app.core.LinkOffer
 import org.quietly.app.core.MessageItem
+import org.quietly.app.core.NewDevice
 import org.quietly.app.core.MessageStatus
 import org.quietly.app.core.Note
 import org.quietly.app.core.PhotoState
@@ -411,7 +413,8 @@ class RealCoreTest {
         val job = launch(kotlinx.coroutines.Dispatchers.Default) { socket.run() }
         b.waitFor("the own connection") { socket.connected.value }
         a.talk(a.core.chats.value!!.single().id).send("ти тут?", null)
-        b.waitFor("the notification") { b.device.notified.get() == before + 1 }
+        // At once, or after 30 seconds if the server has not noticed yet that the app is closed (PROTOCOL.md §14.3).
+        b.waitFor("the notification", 50) { b.device.notified.get() == before + 1 }
         job.cancel()
 
         // Nothing that arrives after erasing brings the small file back.
@@ -420,6 +423,67 @@ class RealCoreTest {
         b.core.waking.message("""{"type":"activate","value":"x"}""".toByteArray())
         assertFalse(b.folder.exists())
         assertNull(b.core.waking.socket())
+    }
+
+    @Test
+    fun aComputerJoinsAndTakesOverWhenThePhoneIsLost() = runBlocking<Unit> {
+        val (phone, friend, ids) = friends()
+        val chat = ids.first
+        phone.core.rename(chat, "Друг")
+        val pc = Person(phone.name).also(people::add)
+        pc.waitFor("the start") { pc.core.stage.value == Stage.Welcome }
+        val digits = kotlinx.coroutines.CompletableDeferred<String>()
+        val linked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+            pc.core.entry.waitForLink(server!!).collect { st ->
+                when (st) {
+                    is NewDevice.Code -> launch {
+                        val offer = assertIs<Answer.Ok<LinkOffer>>(phone.core.linkScanned(st.text)).value
+                        assertTrue(offer.deviceName.isNotBlank())
+                        digits.complete(offer.digits)
+                    }
+                    is NewDevice.Digits -> {
+                        assertEquals(digits.await(), st.digits)
+                        assertEquals(phone.name, st.username)
+                        launch { assertEquals(Answer.Ok(Unit), phone.core.linkConfirm(true)) }
+                        pc.core.entry.linkConfirm(true)
+                    }
+                    NewDevice.Linked -> linked.complete(Unit)
+                    is NewDevice.Failed -> fail("linking failed: ${st.why}")
+                    NewDevice.Preparing -> {}
+                }
+            }
+        }
+        kotlinx.coroutines.withTimeout(60_000) { linked.await() }
+        job.join()
+        pc.protect()
+        assertEquals(false, (pc.core.stage.value as Stage.Open).me.mainDevice)
+        assertEquals("Друг", pc.waitFor("the contact") { pc.core.chats.value?.singleOrNull() }.name)
+        val notice = phone.waitFor("the notice") { phone.core.linkedNotice.value }
+        assertNotNull(notice.name)
+        phone.core.closeLinkedNotice()
+        phone.waitFor("no notice") { phone.core.linkedNotice.value == null }
+        pc.talk(chat).send("З компʼютера", null)
+        friend.find(friend.talk(ids.second), "the text") { it.text == "З компʼютера" }
+        phone.waitFor("the copy") { phone.talk(chat).messages.value.items.any { it.text == "З компʼютера" && it.mine } }
+
+        // The phone is gone. Its code makes the computer the main device.
+        val code = phone.core.recoveryCode()
+        assertIs<Answer.Ok<*>>(pc.core.entry.checkRecovery(null, null, code))
+        assertEquals(Answer.Ok(Unit), pc.core.entry.restore(emptySet()))
+        assertTrue((pc.core.stage.value as Stage.Open).me.mainDevice)
+        phone.waitFor("the warning") { phone.core.trouble.value == org.quietly.app.core.Trouble.REMOVED }
+        assertEquals(code, pc.core.recoveryCode())
+
+        // And to be sure, new keys as well.
+        assertEquals(Answer.Ok(Unit), pc.core.resetIdentity())
+        assertTrue(pc.core.recoveryCode() != code)
+        assertFalse(pc.core.security.value.codeSaved)
+        pc.talk(chat).send("Нові ключі", null)
+        friend.find(friend.talk(ids.second), "the text after the reset") { it.text == "Нові ключі" }
+        friend.talk(ids.second).send("Бачу", null)
+        pc.find(pc.talk(chat), "the answer") { it.text == "Бачу" }
+        assertEquals(1, pc.core.devices.value.size)
     }
 
     @Test

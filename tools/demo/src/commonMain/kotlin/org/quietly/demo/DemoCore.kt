@@ -654,9 +654,9 @@ class DemoCore(private val scope: CoroutineScope, private val phone: Boolean, en
             return Answer.Ok(Unit)
         }
 
-        override fun waitForLink(): Flow<NewDevice> = flow {
+        override fun waitForLink(server: String): Flow<NewDevice> = flow {
             digits.value = null
-            emit(NewDevice.Code(demoLinkQr))
+            emit(NewDevice.Code(demoLinkQr, "demo"))
             pause(4_000)
             emit(NewDevice.Digits("482913", "denys_p"))
             digits.collect { same ->

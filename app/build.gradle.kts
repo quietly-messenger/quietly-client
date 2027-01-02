@@ -144,6 +144,7 @@ tasks.matching { it.name == "run" || it.name.startsWith("package") || it.name.st
 
 // The tests exercise the real quietly-crypto library. Those with a server need QUIETLY_TEST_SERVER.
 tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     dependsOn(":core:buildCryptoNative")
     systemProperty("jna.library.path", rootProject.layout.projectDirectory.dir("native/build").asFile.absolutePath)
 }

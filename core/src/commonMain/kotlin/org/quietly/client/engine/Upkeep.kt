@@ -16,6 +16,7 @@ import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.NewPrekeys
 import org.quietly.client.crypto.Pin
 import org.quietly.client.crypto.SignedList
+import org.quietly.client.db.ContactState
 import org.quietly.client.db.int
 import org.quietly.client.db.longOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ internal class Upkeep(
     private val server: Server,
     private val now: () -> Long,
     private val random: Random,
+    private val own: Own,
 ) {
     private val db get() = ledger.db
     private val signer get() = account.signer(server.host)
@@ -84,6 +86,7 @@ internal class Upkeep(
         sendPending()
         rotatePrekeys()
         refreshList()
+        checkLinked()
         deleteOldKeys()
         clockWrong.value = abs(server.clockDifference) > DAY
         if (!clockWrong.value) deleteByAge()
@@ -101,15 +104,30 @@ internal class Upkeep(
     }
 
     /** What was signed or decided here and may not have reached the server. Sent again byte for byte. */
-    private suspend fun sendPending() {
+    suspend fun sendPending() {
         val list = account.nextList
         if (list != null) {
-            server.putDeviceList(signer, DeviceListJson(list, account.nextListSignature!!))
+            val signed = SignedList(list, account.nextListSignature!!)
+            val before = account.listInfo().devices.map { it.id }.toSet()
+            if (account.nextRestores == 1L) {
+                server.restore(signer, RestoreJson(list, signed.signature, null))
+            } else {
+                val joins = crypto.listInfo(list).devices.map { it.id }.distinct().filter { it !in before }
+                server.putDeviceList(signer, DeviceListJson(list, signed.signature, joins.map { id -> db.query("SELECT record FROM own_records WHERE device_id = ?", id) { it.blob(0) }.single() }))
+            }
             db.transaction {
-                account.list = list
-                account.listSignature = account.nextListSignature
+                own.take(own.check(signed), signed, null)
+                account.nextRecovery?.let { account.recovery = it }
+                account.nextRecovery = null
+                account.nextRestores = 0
                 account.nextList = null
                 account.nextListSignature = null
+                val after = account.listInfo().devices.map { it.id }.toSet()
+                if (after != before) {
+                    tellContacts()
+                    // A device that has to go knows the contact token (§11.1).
+                    if (!after.containsAll(before)) rotateContactToken(stopOld = false)
+                }
             }
         }
         if (account.contactPending > 0) {
@@ -128,6 +146,55 @@ internal class Upkeep(
                 db.execute("UPDATE manifests SET upload = NULL WHERE id = ?", id)
                 db.execute("UPDATE manifests SET replaced_at = ? WHERE id < ? AND replaced_at IS NULL", now(), id)
             }
+        }
+    }
+
+    /** "My devices changed", one by one over a day, because all at once would show who the contacts are (§11.1). */
+    fun tellContacts() {
+        for (user in db.query("SELECT user_id FROM contacts WHERE state = ${ContactState.ACCEPTED.ordinal}") { it.text(0) }) {
+            ledger.addContent(user, Kind.IDENT, newId(crypto), "{}", now(), now(), due = now() + random.nextLong(Rules.TOKEN_SPREAD))
+        }
+    }
+
+    /** This linked device takes the place of the lost main one (§3.5). [keep] are the others that stay. */
+    suspend fun becomeMain(r: Recovered, keep: Set<Int>) {
+        val me = account.deviceId
+        val info = r.verified.list
+        check(info.devices.any { it.id == me }) { "this device is not in the account" }
+        val gone = info.devices.map { it.id }.distinct().filter { it != me && it !in keep }
+        val list = crypto.nextList(r.code, account.aik!!, claimed(r.answer).list, server.time(), emptyList(), gone, me, skip = true)
+        db.transaction {
+            account.nextRestores = 1
+            account.nextRecovery = r.code
+            account.nextList = list.list
+            account.nextListSignature = list.signature
+            account.recoverySaved = 1
+        }
+        sendPending()
+    }
+
+    /** Takes a device out of the account. Only the main device can. */
+    suspend fun removeDevice(id: Int) {
+        val recovery = checkNotNull(account.recovery) { "only the main device can remove another one" }
+        sendPending()
+        val info = account.listInfo()
+        if (info.devices.none { it.id == id }) return
+        publish(crypto.nextList(recovery, account.aik!!, account.signed, server.time(), emptyList(), listOf(id), info.devices.first { it.primary }.id))
+        db.transaction {
+            db.execute("DELETE FROM device_names WHERE device_id = ?", id)
+            if (account.linking == id.toLong()) account.linking = 0
+        }
+    }
+
+    /** A linked device that never arrived would keep one of five places (§12.1). */
+    private suspend fun checkLinked() {
+        val id = account.linking.toInt()
+        if (id == 0 || now() - account.linkingSince < Rules.LINK_WAIT) return
+        try {
+            server.bundle(account.userId!!, id)
+            account.linking = 0
+        } catch (x: ApiException) {
+            if (x.code == "device_not_ready") removeDevice(id) else if (x.code == "device_unknown") account.linking = 0
         }
     }
 
@@ -206,11 +273,10 @@ internal class Upkeep(
                 account.alarm = 1
                 return@transaction
             }
-            if (checked.listChanged && account.nextList == null) {
-                account.list = answer.list
-                account.listSignature = answer.listSignature
-            }
             if (checked.list.devices.none { it.id == account.deviceId }) account.alarm = 2
+            else if (account.nextList == null && (checked.listChanged || ledger.devicesOf(account.userId!!).size + 1 != checked.devices.distinctBy { it.id }.size)) {
+                own.take(checked, SignedList(answer.list, answer.listSignature), answer.records)
+            }
         }
         return false
     }
@@ -254,6 +320,7 @@ internal class Upkeep(
         account.contactToken = crypto.random(32)
         account.contactVersion += 1
         account.contactPending = if (stopOld) 2 else 1
+        own.token()
         helloToAll()
     }
 

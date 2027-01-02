@@ -29,6 +29,9 @@ internal class Receiver(
     private val server: Server,
     private val now: () -> Long,
     private val random: Random,
+
+    /** Looks at the own account in the directory and takes over its list. */
+    private val askOwn: suspend () -> Unit,
 ) {
     private val db get() = ledger.db
     private val lookups = ArrayDeque<Pair<Long, Boolean>>()
@@ -49,6 +52,15 @@ internal class Receiver(
         val first = db.transaction { attempt(e, sha, null) }
         if (first is Step.Done) return true
         val user = (first as Step.Ask).user
+        if (user == account.userId) {
+            try {
+                askOwn()
+            } catch (x: ApiException) {
+                // Without an answer the other device sends it again.
+            }
+            db.transaction { attempt(e, sha, null, asked = true) }
+            return true
+        }
         val known = people.find(user) != null
         if (!mayLookUp(known)) {
             park(e, sha)
@@ -100,7 +112,7 @@ internal class Receiver(
         return true
     }
 
-    private fun attempt(e: EnvelopeJson, sha: ByteArray, fresh: Checked?): Step {
+    private fun attempt(e: EnvelopeJson, sha: ByteArray, fresh: Checked?, asked: Boolean = false): Step {
         if (ledger.seenBefore(e.id, sha)) return Step.Done
         val envelope = try {
             crypto.openEnvelope(account.self!!, e.sealed)
@@ -148,7 +160,7 @@ internal class Receiver(
         val peer = when {
             known != null && known.ident.contentEquals(initial.ident) -> known.peer!!
             listed != null && listed.ident.contentEquals(initial.ident) -> listed.peer
-            fresh != null || own -> return done(e, sha)
+            fresh != null || asked -> return done(e, sha)
             else -> return Step.Ask(user)
         }
         val opened = try {
@@ -249,7 +261,7 @@ internal class Receiver(
         for (h in waiting) {
             db.execute("DELETE FROM held WHERE id = ?", h.id)
             val content = Incoming.parse(h.content) ?: continue
-            if (h.message != null) contents.confirm(user, h.message, content) else handle(user, device, content, h.serverTs)
+            if (h.message != null) contents.confirm(user, device, h.message, content) else handle(user, device, content, h.serverTs)
         }
     }
 

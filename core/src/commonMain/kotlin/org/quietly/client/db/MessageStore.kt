@@ -147,6 +147,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         status: MessageStatus = MessageStatus.NONE,
         reply: Reply? = null,
         attachments: List<Attachment> = emptyList(),
+        seen: Boolean = true,
     ): Long? {
         val row = db.transaction {
             val id = db.insert(
@@ -161,7 +162,7 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
             if (id == -1L) return@transaction null
             db.execute("INSERT OR IGNORE INTO ids (sender, msg_id, at) VALUES (?, ?, ?)", ref.sender, ref.id, if (serverAtMs > 0) serverAtMs else sentAtMs)
             for (a in attachments) putAttachment(id, a)
-            if (ref.sender != chat && kind <= MessageKind.UNDECRYPTABLE) {
+            if (seen && ref.sender != chat && kind <= MessageKind.UNDECRYPTABLE) {
                 // Writing in a chat means having seen it.
                 db.execute("UPDATE contacts SET read_up_to = ? WHERE user_id = ?", id, chat)
             }
@@ -248,8 +249,8 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
     }
 
     /** Removes the content of hidden messages. Returns the files that the caller has to remove. */
-    fun purgeHidden(): List<String> {
-        val ids = db.query("SELECT id FROM messages WHERE deleted = $HIDDEN") { it.long(0) }
+    fun purgeHidden(only: Long? = null): List<String> {
+        val ids = db.query("SELECT id FROM messages WHERE deleted = $HIDDEN AND (? IS NULL OR id = ?)", only, only) { it.long(0) }
         if (ids.isEmpty()) return emptyList()
         return db.transaction {
             ids.flatMap { id ->
@@ -262,6 +263,9 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
             }
         }.also { db.checkpoint() }
     }
+
+    /** Messages that [purgeHidden] will remove. */
+    fun hidden(): List<MessageRef> = db.query("SELECT sender, msg_id FROM messages WHERE deleted = $HIDDEN") { MessageRef(it.text(0), it.text(1)) }
 
     /** Empties a chat on this device. Returns the files that the caller has to remove. */
     fun clearChat(chat: String): List<String> {

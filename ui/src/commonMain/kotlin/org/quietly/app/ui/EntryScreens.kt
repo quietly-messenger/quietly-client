@@ -406,8 +406,27 @@ fun WaitForLinkScreen(ui: AppUi, page: Page) {
     val state = page.keep("state") { mutableStateOf<NewDevice>(NewDevice.Preparing) }
     val answered = page.keep("answered") { mutableStateOf(false) }
     val round = page.keep("round") { mutableStateOf(0) }
+    val address = page.keep("address") { TextFieldState(ui.core.entry.defaultServer) }
+    val asks = page.keep("asks") { mutableStateOf(ui.core.entry.defaultServer.isEmpty()) }
+    if (asks.value) {
+        Solo(s.linkServer, ui) {
+            val ready = address.text.isNotBlank()
+            fun go() {
+                if (!ready) return
+                state.value = NewDevice.Preparing
+                round.value++
+                asks.value = false
+            }
+            Form {
+                Para(s.linkServerText)
+                Field(s.server, address, focus = rememberFocus(), onDone = ::go)
+                Button(s.next, ::go, look = ButtonLook.PRIMARY, enabled = ready)
+            }
+        }
+        return
+    }
     LaunchedEffect(round.value) {
-        ui.core.entry.waitForLink().collect {
+        ui.core.entry.waitForLink(address.text.toString()).collect {
             state.value = it
             if (it is NewDevice.Linked) ui.setUpLock(null)
         }
@@ -442,11 +461,19 @@ fun WaitForLinkScreen(ui: AppUi, page: Page) {
                             Title(s.nothingLinked, center = true)
                             Para(ui.explain(st.why), center = true)
                             Button(s.retry, { state.value = NewDevice.Preparing; round.value++ }, look = ButtonLook.PRIMARY)
+                            Button(s.changeServer, { asks.value = true }, look = ButtonLook.GHOST)
                         }
                         else -> {
                             Qr((st as? NewDevice.Code)?.qr)
                             Title(s.scanWithPhone, center = true)
                             Para(s.scanWithPhoneText, center = true)
+                            (st as? NewDevice.Code)?.let { code ->
+                                Button(s.copyCode, {
+                                    ui.host.copy(code.text, secret = true)
+                                    ui.say(s.copied)
+                                }, look = ButtonLook.GHOST, icon = Icons.ContentCopy)
+                            }
+                            Button(s.changeServer, { asks.value = true }, look = ButtonLook.GHOST)
                         }
                     }
                 }

@@ -12,7 +12,9 @@ import org.quietly.client.api.TokenHash
 import org.quietly.client.crypto.CodeKind
 import org.quietly.client.crypto.Crypto
 import org.quietly.client.crypto.Encoding
+import org.quietly.client.crypto.Pin
 import org.quietly.client.crypto.RecoveryStatus
+import org.quietly.client.crypto.SignedList
 import org.quietly.client.crypto.VerifiedIdentity
 import org.quietly.client.db.MessageStore
 import org.quietly.client.db.SqlDatabase
@@ -62,7 +64,10 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         this.self = self
     }
 
-    private fun upkeep(db: SqlDatabase, account: Account, server: Server) = Upkeep(Ledger(db, crypto), account, crypto, server, now, random)
+    private fun upkeep(db: SqlDatabase, account: Account, server: Server): Upkeep {
+        val ledger = Ledger(db, crypto)
+        return Upkeep(ledger, account, crypto, server, now, random, Own(ledger, account, MessageStore(db) { it }, crypto, server.host, now, random))
+    }
 
     /** Everything is stored before the server hears of it, so a lost answer loses nothing. */
     suspend fun register(db: SqlDatabase, server: Server, username: String, invite: String?) {
@@ -125,6 +130,16 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         account.unanswered = 0
         account.drainedAt = now()
         db.execute("UPDATE manifests SET upload = NULL")
+    }
+
+    /** The same on a linked computer, which knows its account and does not believe just any answer about it. */
+    internal suspend fun checkRecoveryHere(db: SqlDatabase, server: Server, code: String): Recovered {
+        val account = Account(db, crypto)
+        val recovery = crypto.parseCode(CodeKind.RECOVERY, code)
+        val answer = server.identity(account.userId!!)
+        val (status, verified) = crypto.checkRecovery(recovery, claimed(answer), server.host, account.username!!, Pin(account.aik!!, account.list!!))
+        if (status != RecoveryStatus.CURRENT) throw RecoveryRefused(status)
+        return Recovered(recovery, answer, verified)
     }
 
     /** Steps 1 and 2 of §3.5: finds the account and compares the code with it, without telling the server. */
@@ -205,6 +220,70 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
         }
     }
 
+    /**
+     * The same on a device that has the account already: the main one, or a linked computer whose owner has typed the
+     * old code ([r]). Chats and contacts stay. Every session ends, because to the others this is a new device.
+     */
+    internal fun resetHere(db: SqlDatabase, server: Server, r: Recovered?) {
+        val account = Account(db, crypto)
+        val ledger = Ledger(db, crypto)
+        val at = server.time()
+        val userId = Encoding.uuidToBytes(account.userId!!)
+        val oldCode = r?.code ?: checkNotNull(account.recovery) { "only the main device has the code" }
+        val old = account.aik!!
+        // Whoever did not hold the account key before may not know the newest list (§3.5).
+        val skip = account.recovery == null
+        val current = if (r != null) claimed(r.answer).list else account.signed
+        val info = crypto.listInfo(current.list)
+        val id = info.nextDeviceId + if (skip) SKIPPED else 0
+        val (recovery, _) = crypto.newCode(CodeKind.RECOVERY)
+        val (aik, _) = crypto.accountKey(recovery)
+        val device = fresh(userId, aik, id, at)
+        val list = crypto.nextList(recovery, old, current, at, listOf(device.record), info.devices.map { it.id }.distinct(), id, skip)
+        val step = crypto.signReset(oldCode, userId, aik, list.list)
+        db.transaction {
+            for (d in ledger.devicesOf(account.userId!!)) ledger.removeDevice(account.userId!!, d.id)
+            db.execute("DELETE FROM devices WHERE user_id = ?", account.userId)
+            for (t in listOf("own_records", "device_names", "sessions", "held", "outbox", "deliveries", "one_time", "replays", "manifests", "parked")) db.execute("DELETE FROM $t")
+            db.execute("DELETE FROM contents WHERE user_id = ? OR device_id IS NOT NULL", account.userId)
+            db.execute(
+                """
+                UPDATE devices SET generation = 0, confirmed_once = 0, restored = 0, starts = 0, started_at = 0, first_start = 0, bad_row = 0,
+                  start_over = 0, start_over_at = NULL, started_over = 0, hello_ver = 0, hello_at = 0, hello_due = NULL, waiting_since = 0, check_at = ? WHERE peer IS NOT NULL
+                """,
+                now(),
+            )
+            account.resetOldKey = old
+            account.deviceId = id
+            account.self = device.self
+            account.recovery = recovery
+            account.recoverySaved = 0
+            account.aik = aik
+            account.keepRecord(id, device.record)
+            account.list = list.list
+            account.listSignature = list.signature
+            account.nextList = null
+            account.nextListSignature = null
+            account.nextRestores = 0
+            account.nextRecovery = null
+            account.introToken = crypto.random(32)
+            account.contactToken = crypto.random(32)
+            account.contactPending = 0
+            account.linkedNotice = 0
+            account.linking = 0
+            account.alarm = 0
+            account.drainedAt = now()
+            account.record = device.record
+            account.resetStatement = step.statement
+            account.resetSignature = step.signature
+            account.unanswered = Account.RESET
+            upkeep(db, account, server).apply {
+                addPrekeys(now())
+                tellContacts()
+            }
+        }
+    }
+
     /** Sends the same bytes until an answer comes. Does nothing if there is no reset to finish. */
     suspend fun finishReset(db: SqlDatabase, server: Server) {
         val account = Account(db, crypto)
@@ -229,6 +308,64 @@ class Entrance(private val crypto: Crypto, private val now: () -> Long, private 
             account.resetStatement = null
             account.resetSignature = null
             finish(db, account)
+        }
+    }
+
+    /** This installation is a new device that wants to become part of an account. */
+    suspend fun link(server: Server, deviceName: String): LinkToNew {
+        server.info()
+        return LinkToNew(crypto, server, now, random, deviceName).also { it.offer() }
+    }
+
+    /** The last step of linking: everything the main device said has to fit to what the server says (§12.1, step 7). */
+    internal suspend fun join(db: SqlDatabase, server: Server, userId: ByteArray, aik: ByteArray, username: String, deviceKeys: ByteArray, state: ByteArray, grant: Incoming) {
+        MessageStore(db) { it }
+        val account = Account(db, crypto)
+        val joined = persistently {
+            val answer = server.identity(Encoding.bytesToUuid(userId))
+            crypto.finishLink(deviceKeys, state, claimed(answer)) to answer
+        }
+        val (me, answer) = joined
+        if (!answer.aik.contentEquals(aik) || me.verified.list.username != username) throw LinkRefused(LinkRefused.Why.DISTURBED)
+        val own = grant.inner("own")
+        val token = own?.bytes("tok", 32)
+        val intro = grant.bytes("intro", 32)
+        if (token == null || intro == null) throw LinkRefused(LinkRefused.Why.DISTURBED)
+        val ledger = Ledger(db, crypto)
+        val others = Own(ledger, account, MessageStore(db) { it }, crypto, server.host, now, random)
+        val upkeep = Upkeep(ledger, account, crypto, server, now, random, others)
+        db.transaction {
+            account.server = server.url.origin
+            account.userId = answer.userId
+            account.username = username
+            account.deviceId = me.deviceId
+            account.aik = aik
+            account.self = me.self
+            account.introToken = intro
+            account.introVersion = grant.number("iver") ?: 1
+            account.contactToken = token
+            account.contactVersion = own.number("ver") ?: 1
+            account.recoverySaved = 1
+            account.arrived = "LINKED"
+            account.drainedAt = now()
+            others.take(me.verified, SignedList(answer.list, answer.listSignature), answer.records)
+            others.hearContacts(grant, main = true)
+            upkeep.addPrekeys(now())
+        }
+        persistently { upkeep.sendPending() }
+    }
+
+    /** The account already counts this device, so a bad connection must not be the end (§12.1, step 9). */
+    private suspend fun <T> persistently(f: suspend () -> T): T {
+        var wait = 1_000L
+        while (true) {
+            try {
+                return f()
+            } catch (e: Exception) {
+                if (!offline(e) || wait > 60_000) throw e
+            }
+            kotlinx.coroutines.delay(wait)
+            wait *= 2
         }
     }
 

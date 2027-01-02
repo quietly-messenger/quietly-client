@@ -37,6 +37,7 @@ internal class Sender(
     suspend fun work(): Long? {
         while (true) {
             val receipts = contents.sendReceipts()
+            for (u in ledger.unknownDevices(now() - 10 * MINUTE)) lookUp(u)
             for (d in ledger.devicesToCheck(now())) look(d)
             val letter = ledger.nextLetter(now())
             if (letter != null) {
@@ -124,7 +125,7 @@ internal class Sender(
 
         // Our token goes along with the next thing that is sent, and after a day without one by itself.
         val version = account.contactVersion
-        if (d.helloVersion < version && (open.any { Kind.wakes(it.kind) } || (d.helloDue ?: Long.MAX_VALUE) <= now())) {
+        if (user != account.userId && d.helloVersion < version && (open.any { Kind.wakes(it.kind) } || (d.helloDue ?: Long.MAX_VALUE) <= now())) {
             hello(d, version)
             open = ledger.contentsFor(d, session?.id ?: -1, now()).filter { it.session == null }
         }
@@ -191,7 +192,7 @@ internal class Sender(
             // Nobody may have answered by then, and the first message needs a new session.
             session?.info?.takeIf { it.initiator && !it.proven }?.let { it.fetchedAtMs + Rules.UNANSWERED + 1 },
             ledger.nextDue(d.userId, now()),
-            d.helloDue?.takeIf { d.helloVersion < account.contactVersion },
+            d.helloDue?.takeIf { d.helloVersion < account.contactVersion && d.userId != account.userId },
             d.startOverAt?.takeIf { d.startOver },
             ledger.nextAnswer(d),
             session?.takeIf { it.info.confirmed }?.let { s -> ledger.lost(d, s.id).minOfOrNull { it.first } },
@@ -243,7 +244,9 @@ internal class Sender(
         val first = s.info.initiator && !s.info.proven
         val content = assemble(c.kind, c.msgId, c.ts, c.body, account.listInfo().ref, person.listRef.orEmpty(), recovery && first)
         val sealed = try {
-            crypto.seal(account.self!!, s.blob, content, 0, now())
+            // The copy for the own devices is a little longer, and both should have the same size (§8).
+            val size = if (d.userId != account.userId && Kind.copied(c.kind) && ledger.devicesOf(account.userId!!).isNotEmpty()) crypto.bucket(s.blob, content.size + COPY) else 0
+            crypto.seal(account.self!!, s.blob, content, size, now())
         } catch (x: CryptoException) {
             if (x.ownFault && (x.code != CryptoException.STORED_DAMAGED || crypto.isSession(s.blob))) throw x
             if (x.code == CryptoException.STORED_DAMAGED) {
@@ -337,6 +340,7 @@ internal class Sender(
 
     /** Asks the directory for a contact's current keys and devices. */
     suspend fun lookUp(user: String) {
+        if (user == account.userId) return // [Upkeep] does that
         try {
             val answer = server.identity(user)
             db.transaction { people.update(people.check(answer, null)) }
@@ -356,6 +360,8 @@ internal class Sender(
     }
 
     private companion object {
+        /** What `sync.sent` adds to a message. */
+        const val COPY = 100
         val BACK_OFF = longArrayOf(10_000, MINUTE, 5 * MINUTE, 30 * MINUTE, 2 * HOUR, 12 * HOUR, DAY)
         val FULL = longArrayOf(10 * MINUTE, HOUR, 6 * HOUR, DAY)
     }

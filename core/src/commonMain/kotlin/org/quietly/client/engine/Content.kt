@@ -33,6 +33,9 @@ internal object Kind {
     /** What a person wrote, and what wakes the other phone. */
     fun wakes(kind: String) = kind == TEXT || kind == MEDIA
 
+    /** What the own devices get a copy of (§12.4). */
+    fun copied(kind: String) = kind in setOf(TEXT, MEDIA, REACT, EDIT, DEL)
+
     /** What goes out again when a conversation moves to another session (§5.7). */
     fun repeats(kind: String) = kind in setOf(TEXT, MEDIA, EDIT, DEL, REACT, HELLO) || kind.startsWith("sync.")
 }
@@ -81,7 +84,11 @@ internal class Incoming(private val json: JsonObject) {
     val id: String? = text("id")?.takeIf(ID::matches)
     val ts: Long = number("ts") ?: 0
     val recovery: Boolean get() = (json["rs"] as? JsonPrimitive)?.contentOrNull == "true"
-    val show: Boolean get() = (json["show"] as? JsonPrimitive)?.contentOrNull == "true"
+    val show: Boolean get() = flag("show")
+    fun flag(name: String): Boolean = (json[name] as? JsonPrimitive)?.contentOrNull == "true"
+
+    /** What an own device sent to somebody: [name] with the id and time of this content (§12.4). */
+    fun original(name: String): Incoming? = (json[name] as? JsonObject)?.let { Incoming(JsonObject(it + json.filterKeys { k -> k == "id" || k == "ts" })) }
 
     /** The sender's own list, and the list of ours that the sender used. */
     val ownList: String? get() = text("dl")
@@ -112,8 +119,14 @@ internal class Incoming(private val json: JsonObject) {
     companion object {
         private val JSON = Json { isLenient = false }
 
-        fun parse(content: ByteArray): Incoming? {
-            if (content.size > Limits.CONTENT_BYTES || tooDeep(content)) return null
+        /** One line of a list, kept until what it is about arrives. */
+        fun of(type: String, id: String) = Incoming(buildJsonObject { put("t", type); put("ids", JsonArray(listOf(JsonPrimitive(id)))) })
+
+        fun parse(content: ByteArray): Incoming? = if (content.size > Limits.CONTENT_BYTES) null else parseLarge(content)
+
+        /** For what the main device gives a new one, which is longer than any message. */
+        fun parseLarge(content: ByteArray): Incoming? {
+            if (tooDeep(content)) return null
             return try {
                 (JSON.parseToJsonElement(content.decodeToString(throwOnInvalidSequence = true)) as? JsonObject)?.let(::Incoming)
             } catch (e: SerializationException) {

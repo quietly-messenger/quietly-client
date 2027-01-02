@@ -9,7 +9,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.quietly.client.api.ApiException
@@ -30,6 +34,7 @@ import org.quietly.client.db.MessageStatus
 import org.quietly.client.db.MessageStore
 import org.quietly.client.db.Reply
 import org.quietly.client.db.SqlDatabase
+import org.quietly.client.db.int
 import kotlin.random.Random
 
 enum class Connection { ONLINE, CONNECTING, OFFLINE }
@@ -46,6 +51,9 @@ class Found internal constructor(internal val checked: Checked) {
     val fingerprint: ByteArray get() = checked.verified.fingerprint
 }
 
+/** What the server answers to a device that it does not know, no longer knows or knows with other keys. */
+private val REFUSED = setOf("device_revoked", "device_unknown", "signature_invalid")
+
 /**
  * The account at work: receives, sends and keeps keys fresh while [run] runs, and offers what the screens do.
  * Everything a method here changes is in the database when it returns; sending happens whenever there is a connection.
@@ -61,21 +69,32 @@ class Engine(
 ) {
     private val account = Account(db, crypto)
     private val ledger = Ledger(db, crypto)
-    private val people = People(ledger, store, crypto, server.host, now)
+    private val people = People(ledger, account, store, crypto, server.host, now)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val up = Channel<Unit>(Channel.CONFLATED)
     private val down = Channel<Unit>(Channel.CONFLATED)
-    private val media = Media(ledger, store, people, crypto, server, vault, now) { wake.trySend(Unit) }
-    private val contents = Contents(ledger, store, account, people, crypto, now, random, media)
-    private val upkeep = Upkeep(ledger, account, crypto, server, now, random)
+    private val copies = Channel<Unit>(Channel.CONFLATED)
+    private val media = Media(ledger, store, people, crypto, server, vault, now) {
+        wake.trySend(Unit)
+        copies.trySend(Unit)
+    }
+    private val own = Own(ledger, account, store, crypto, server.host, now, random)
+    private val contents = Contents(ledger, store, account, people, crypto, now, random, media, own)
+    private val upkeep = Upkeep(ledger, account, crypto, server, now, random, own)
     private val entrance = Entrance(crypto, now, random)
-    private val receiver = Receiver(ledger, store, account, people, contents, crypto, server, now, random)
+    private val receiver = Receiver(ledger, store, account, people, contents, crypto, server, now, random) { checkMyself() }
 
     @kotlin.concurrent.Volatile
     private var introBits = 18
     private val sender = Sender(ledger, store, account, people, contents, crypto, server, now, random) { introBits }
 
     private val again = Channel<Unit>(Channel.CONFLATED)
+
+    /** Somebody's new device list could not be fetched at once, because the last one is less than a minute old. */
+    private val lookAgain = Channel<Unit>(Channel.CONFLATED)
+
+    /** Envelopes are worked on one after the other, wherever they come from. */
+    private val receiving = Mutex()
 
     /** Something for [Upkeep] that should not wait for the next hour. */
     private val soon = Channel<Unit>(Channel.CONFLATED)
@@ -107,7 +126,7 @@ class Engine(
     }
 
     init {
-        store.purgeHidden().forEach(vault::delete)
+        purge()
         media.tidy()
     }
 
@@ -134,7 +153,7 @@ class Engine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
-                if (e.code == "device_revoked" || e.code == "device_unknown") refused()
+                if (e.code in REFUSED) refused()
             } catch (e: Exception) {
                 if (!offline(e)) throw e
             }
@@ -174,6 +193,13 @@ class Engine(
                 media.tryAgain(null)
                 launch { repeat(up, media::upload) }
                 launch { repeat(down, media::download) }
+                launch { repeat(copies, media::copies) }
+                launch {
+                    for (x in lookAgain) {
+                        delay(MINUTE)
+                        receiving.withLock { afterReceiving() }
+                    }
+                }
                 launch {
                     // Old keys may still be needed by what waits on the server.
                     drained.await()
@@ -193,14 +219,16 @@ class Engine(
 
     private suspend fun receive(inbox: Channel<EnvelopeJson?>, acks: Server.Acks, drained: CompletableDeferred<Unit>) {
         for (e in inbox) {
-            if (e == null) {
-                fetch()
-                drained.complete(Unit)
-            } else {
-                receiver.take(e)
-                acks.ack(listOf(e.id))
+            receiving.withLock {
+                if (e == null) {
+                    fetch()
+                    drained.complete(Unit)
+                } else {
+                    receiver.take(e)
+                    acks.ack(listOf(e.id))
+                }
+                afterReceiving()
             }
-            afterReceiving()
         }
     }
 
@@ -219,7 +247,15 @@ class Engine(
     private suspend fun afterReceiving() {
         val ask = receiver.refresh.toList()
         receiver.refresh.clear()
-        for (u in ask) if (u == me) checkMyself() else if (now() - (people.find(u)?.lookedUp ?: 0) > MINUTE) sender.lookUp(u)
+        for (u in contents.look.toList().also { contents.look.clear() }) sender.lookUp(u)
+        for (u in ask) {
+            if (u == me) checkMyself()
+            else if (now() - (people.find(u)?.lookedUp ?: 0) > MINUTE) sender.lookUp(u)
+            else {
+                receiver.refresh += u
+                lookAgain.trySend(Unit)
+            }
+        }
         contents.files.toList().also { contents.files.clear() }.forEach(vault::delete)
         contents.news.toList().also { contents.news.clear() }.forEach { _news.tryEmit(it) }
         ring()
@@ -229,6 +265,7 @@ class Engine(
         wake.trySend(Unit)
         up.trySend(Unit)
         down.trySend(Unit)
+        copies.trySend(Unit)
     }
 
     private suspend fun checkMyself() {
@@ -238,7 +275,10 @@ class Engine(
         if (_trouble.value != null) throw ApiException(0, "closed", "the account needs the user")
     }
 
-    /** The server does not know this device. Either it was removed, or the server was set back to an old backup. */
+    /**
+     * The server does not know this device or knows other keys for it. Either the device was removed, or the server was
+     * set back to an old backup (§14.2).
+     */
     private suspend fun refused() {
         try {
             upkeep.checkOwnIdentity()
@@ -271,11 +311,13 @@ class Engine(
             if (!first) upkeep.checkCounter()
             first = false
             upkeep.run()
-            checkMyself()
-            receiver.retryParked()
-            receiver.showHeld()
-            media.expire()
-            afterReceiving()
+            receiving.withLock {
+                checkMyself()
+                receiver.retryParked()
+                receiver.showHeld()
+                media.expire()
+                afterReceiving()
+            }
             withTimeoutOrNull(HOUR) { soon.receive() }
         }
     }
@@ -292,7 +334,7 @@ class Engine(
     fun start(f: Found): String = db.transaction {
         val known = people.find(f.userId)
         if (known == null) people.add(f.checked, ContactState.ACCEPTED) else people.update(f.checked)
-        if (known?.state == ContactState.REQUEST) accept(f.userId)
+        if (known?.state == ContactState.REQUEST) accept(f.userId) else if (known == null) own.contact(f.userId)
         f.userId
     }
 
@@ -301,6 +343,7 @@ class Engine(
             store.setContactState(chat, ContactState.ACCEPTED)
             for (d in ledger.devicesOf(chat)) ledger.set(d, "hello_due", now())
             contents.oweAll(chat)
+            own.contact(chat)
             ledger.check(chat, null, now())
         }
         ring()
@@ -318,6 +361,7 @@ class Engine(
                 for (d in ledger.devicesOf(chat)) ledger.set(d, "hello_ver", 0)
                 ledger.check(chat, null, now())
             }
+            own.contact(chat)
         }
         ring()
         if (blocked) soon.trySend(Unit)
@@ -343,8 +387,40 @@ class Engine(
         files.forEach(vault::delete)
     }
 
-    /** Removes for good what was deleted only here. */
-    fun purge() = store.purgeHidden().forEach(vault::delete)
+    /** Removes for good what was deleted only here, and on the other devices of this account. */
+    fun purge() {
+        val files = db.transaction {
+            own.deleted(store.hidden())
+            store.purgeHidden()
+        }
+        files.forEach(vault::delete)
+        ring()
+    }
+
+    fun markRead(chat: String, upTo: Long) {
+        if (store.readUpTo(chat) >= upTo) return
+        db.transaction {
+            store.markRead(chat, upTo)
+            own.read(chat, upTo)
+        }
+        ring()
+    }
+
+    fun setMuted(chat: String, muted: Boolean) {
+        db.transaction {
+            store.setMuted(chat, muted)
+            own.contact(chat)
+        }
+        ring()
+    }
+
+    fun rename(chat: String, name: String?) {
+        db.transaction {
+            store.rename(chat, name)
+            own.contact(chat)
+        }
+        ring()
+    }
 
     /** After a contact's account key changed: writing goes on with the new one. */
     fun acceptKeys(chat: String) {
@@ -366,6 +442,7 @@ class Engine(
                 people.note(chat, MessageKind.VERIFIED, null)
                 ledger.check(chat, null, now())
             }
+            own.contact(chat)
         }
         ring()
     }
@@ -403,6 +480,7 @@ class Engine(
             val t = now()
             val row = store.add(chat, MessageRef(me, id), MessageKind.TEXT, text, t, 0, MessageStatus.SENDING, reply)!!
             ledger.addContent(chat, Kind.TEXT, id, body.toString(), t, t, message = row)
+            own.sent(chat, Kind.TEXT, id, t, body, row)
             row
         }
         ring()
@@ -427,6 +505,7 @@ class Engine(
                 val t = now()
                 val row = store.add(chat, MessageRef(me, id), MessageKind.MEDIA, text, t, 0, MessageStatus.SENDING, reply, made)!!
                 ledger.addContent(chat, Kind.MEDIA, id, body.toString(), t, t, message = row, ready = false)
+                own.sent(chat, Kind.MEDIA, id, t, body, row)
                 row
             }
             ring()
@@ -440,7 +519,7 @@ class Engine(
     /** Gets photos and files that did not come by themselves. */
     fun download(message: Long) {
         val m = store.message(message) ?: return
-        if (m.outgoing || m.unconfirmed || store.contact(m.chat)?.state != ContactState.ACCEPTED) return
+        if (m.attachments.any { it.writeKey != null } || m.unconfirmed || store.contact(m.chat)?.state != ContactState.ACCEPTED) return
         media.fetch(message)
         store.changed(m.chat)
         ring()
@@ -449,6 +528,14 @@ class Engine(
     /** The content of a photo or file, piece by piece. What was taken is complete only if this returns true. */
     fun open(a: Attachment, take: (ByteArray) -> Unit): Boolean = media.unlock(a, take)
 
+    /** To the contact and, a little later, to the other devices of this account. */
+    private fun post(chat: String, kind: String, body: JsonObject) {
+        val id = newId(crypto)
+        val t = now()
+        ledger.addContent(chat, kind, id, body.toString(), t, t)
+        own.sent(chat, kind, id, t, body)
+    }
+
     fun react(message: Long, emoji: String?) {
         val m = store.message(message)?.takeIf { !it.deleted } ?: return
         val body = buildJsonObject {
@@ -456,7 +543,7 @@ class Engine(
             put("e", emoji)
         }
         db.transaction {
-            if (store.react(m.id, me, emoji, now())) ledger.addContent(m.chat, Kind.REACT, newId(crypto), body.toString(), now(), now())
+            if (store.react(m.id, me, emoji, now())) post(m.chat, Kind.REACT, body)
         }
         ring()
     }
@@ -475,7 +562,7 @@ class Engine(
                 put("b", text)
                 put("rev", rev)
             }
-            ledger.addContent(m.chat, Kind.EDIT, newId(crypto), body.toString(), now(), now())
+            post(m.chat, Kind.EDIT, body)
         }
         ring()
         return true
@@ -486,11 +573,11 @@ class Engine(
         val m = store.message(message)?.takeIf { it.outgoing } ?: return
         val files = db.transaction {
             val known = db.query("SELECT 1 FROM deliveries d JOIN contents c ON c.id = d.content WHERE c.message = ?", m.id) { true }.isNotEmpty()
-            db.execute("DELETE FROM contents WHERE message = ?", m.id)
             media.trash(m.id)
+            db.execute("DELETE FROM contents WHERE message = ? OR copy_of = ?", m.id, m.id)
             val files = store.erase(m.id)
             if (known || m.status >= MessageStatus.SENT) {
-                ledger.addContent(m.chat, Kind.DEL, newId(crypto), buildJsonObject { ref("to", m.ref) }.toString(), now(), now())
+                post(m.chat, Kind.DEL, buildJsonObject { ref("to", m.ref) })
             }
             files
         }
@@ -501,8 +588,8 @@ class Engine(
     /** Takes back a message that did not leave yet. */
     fun cancel(message: Long) {
         val files = db.transaction {
-            db.execute("DELETE FROM contents WHERE message = ?", message)
             media.trash(message)
+            db.execute("DELETE FROM contents WHERE message = ? OR copy_of = ?", message, message)
             store.remove(message)
         }
         files.forEach(vault::delete)
@@ -547,11 +634,49 @@ class Engine(
 
     val deviceId: Int get() = account.deviceId
 
-    class MyDevice(val id: Int, val primary: Boolean, val current: Boolean, val sinceMs: Long)
+    class MyDevice(val id: Int, val name: String?, val primary: Boolean, val current: Boolean, val sinceMs: Long)
 
     fun myDevices(): List<MyDevice> {
         val since = db.query("SELECT device_id, created_at FROM devices WHERE user_id = ?", me) { it.long(0).toInt() to it.long(1) }.toMap()
-        return account.listInfo().devices.map { MyDevice(it.id, it.primary, it.id == account.deviceId, since[it.id] ?: account.listInfo().issuedAtMs) }
+        val names = db.query("SELECT device_id, name FROM device_names") { it.int(0) to it.text(1) }.toMap()
+        return account.listInfo().devices.map { MyDevice(it.id, names[it.id], it.primary, it.id == account.deviceId, since[it.id] ?: account.listInfo().issuedAtMs) }
+    }
+
+    /** A device that joined the account, until the user has seen it. */
+    val linkedNotice: MyDevice? get() = account.linkedNotice.toInt().takeIf { it != 0 }?.let { id -> myDevices().firstOrNull { it.id == id } }
+    fun closeLinkedNotice() {
+        account.linkedNotice = 0
+    }
+
+    /** Scans the code of a new device. Throws [LinkRefused]. */
+    suspend fun link(code: String): LinkToMain {
+        checkNotNull(account.recovery) { "only the main device can link another one" }
+        return LinkToMain(db, account, own, upkeep, crypto, server, now).also { it.begin(code) }
+    }
+
+    /** For a linked computer whose main device is lost: compares the code with the account. Throws [RecoveryRefused]. */
+    suspend fun checkRecovery(code: String): Recovered = entrance.checkRecoveryHere(db, server, code)
+
+    suspend fun becomeMain(r: Recovered, keep: Set<Int>) {
+        upkeep.becomeMain(r, keep)
+        ring()
+        soon.trySend(Unit)
+    }
+
+    /**
+     * New keys and a new code for the account (§3.6). Only while [run] does not run; the server hears of it with the next
+     * connection, when the new code is on the disk. On a linked computer with what [checkRecovery] returned.
+     */
+    fun resetKeys(r: Recovered? = null) {
+        entrance.resetHere(db, server, r)
+        _trouble.value = trouble()
+    }
+
+    /** What the device had is its own matter: nothing there is deleted from here (§3.6, §3.7). */
+    suspend fun removeDevice(id: Int) {
+        upkeep.removeDevice(id)
+        ring()
+        soon.trySend(Unit)
     }
 
     /** Deletes the account on the server. Only the main device can. The caller erases this device afterwards. */

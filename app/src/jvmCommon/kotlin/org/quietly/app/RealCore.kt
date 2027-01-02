@@ -49,6 +49,7 @@ import org.quietly.client.api.Server
 import org.quietly.client.api.ServerUrl
 import org.quietly.client.api.Usernames
 import org.quietly.client.crypto.Crypto
+import org.quietly.client.crypto.RecoveryStatus
 import org.quietly.client.crypto.CryptoException
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.db.Attachment
@@ -61,6 +62,10 @@ import org.quietly.client.engine.Connection
 import org.quietly.client.engine.Engine
 import org.quietly.client.engine.Entrance
 import org.quietly.client.engine.Found
+import org.quietly.client.engine.LinkRefused
+import org.quietly.client.engine.LinkToMain
+import org.quietly.client.engine.Recovered
+import org.quietly.client.engine.RecoveryRefused
 import org.quietly.client.engine.Parcel
 import org.quietly.client.lock.AppLock
 import org.quietly.client.lock.FileVault
@@ -114,7 +119,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     override val trouble = MutableStateFlow<Trouble?>(null)
     override val plainHttp = MutableStateFlow(false)
     override val failures = MutableSharedFlow<Problem>(extraBufferCapacity = 8)
-    override val linking = false
+    override val linking = true
     override val lock = RealLock(this)
     override val entry = RealEntry(this)
 
@@ -158,9 +163,13 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         network.value = Network.ONLINE
         watch(s)
         s.run()
-        stage.value = Stage.Open(Me(engine.username, engine.host, arrived(engine), engine.myDevices().any { it.current && it.primary }))
+        showMe(s)
         waking.prepare(s)
         device.connectionChanged()
+    }
+
+    internal fun showMe(s: Session) {
+        stage.value = Stage.Open(Me(s.engine.username, s.engine.host, arrived(s.engine), s.engine.myDevices().any { it.current && it.primary }))
     }
 
     private fun arrived(e: Engine) = Arrived.entries.firstOrNull { it.name == e.arrived } ?: Arrived.NEW
@@ -172,6 +181,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         s.scope.launch {
             for (x in bell) {
                 showChats(s)
+                showDevices(s)
                 delay(50)
             }
         }
@@ -256,7 +266,12 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     }
 
     private fun showDevices(s: Session) {
-        devices.value = s.engine.myDevices().map { DeviceItem(it.id, null, it.primary, it.current, it.sinceMs) }
+        fun item(d: Engine.MyDevice) = DeviceItem(d.id, d.name, d.primary, d.current, d.sinceMs)
+        val all = s.engine.myDevices().map(::item)
+        val notice = s.engine.linkedNotice?.let(::item)
+        if (s.closed) return
+        devices.value = all
+        linkedNotice.value = notice
     }
 
     internal fun showSecurity() {
@@ -281,7 +296,7 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         failures.tryEmit(if (e is ApiException) problem(e) else Problem.OTHER)
     }
 
-    private suspend fun <T> ask(f: suspend (Session) -> T): Answer<T> {
+    internal suspend fun <T> ask(f: suspend (Session) -> T): Answer<T> {
         val s = session ?: return Answer.No(Problem.OTHER)
         return try {
             s.use(null) { f(s) }?.let { Answer.Ok(it) } ?: Answer.No(Problem.OTHER)
@@ -293,6 +308,14 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
     }
 
     internal fun problem(e: Exception): Problem = when {
+        e is LinkRefused -> when (e.why) {
+            LinkRefused.Why.NOT_A_CODE -> Problem.BAD_CODE
+            LinkRefused.Why.OTHER_SERVER -> Problem.OTHER_SERVER
+            LinkRefused.Why.TOO_MANY -> Problem.TOO_MANY_DEVICES
+            LinkRefused.Why.EXPIRED -> Problem.EXPIRED
+            LinkRefused.Why.DISTURBED -> Problem.CODE_USED
+        }
+        e is RecoveryRefused -> if (e.status == RecoveryStatus.REPLACED) Problem.CODE_REPLACED else Problem.CODE_OTHER_USER
         e is ApiException -> when (e.code) {
             "rate_limited", "queue_full", "storage_full", "pow_stale" -> Problem.LIMIT
             "username_taken" -> Problem.TAKEN
@@ -373,8 +396,8 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         if (stranger) s.engine.clear(chatId)
     }
 
-    override suspend fun setMuted(chatId: String, muted: Boolean) = use(Unit) { it.store.setMuted(chatId, muted) }
-    override suspend fun rename(chatId: String, name: String) = use(Unit) { it.store.rename(chatId, name) }
+    override suspend fun setMuted(chatId: String, muted: Boolean) = use(Unit) { it.engine.setMuted(chatId, muted) }
+    override suspend fun rename(chatId: String, name: String) = use(Unit) { it.engine.rename(chatId, name) }
     override suspend fun clear(chatId: String) = use(Unit) { it.engine.clear(chatId) }
     override suspend fun setVerified(chatId: String, verified: Boolean) = use(Unit) { it.engine.setVerified(chatId, verified) }
     override suspend fun acceptNewKeys(chatId: String) = use(Unit) { it.engine.acceptKeys(chatId) }
@@ -562,14 +585,39 @@ class RealCore(internal val device: Device, internal val crypto: Crypto, stretch
         scope.launch(lockThread) { showSecurity() }
     }
 
-    override suspend fun resetIdentity(): Answer<Unit> = Answer.No(Problem.OTHER)
-    override suspend fun removeDevice(number: Int): Answer<Unit> = Answer.No(Problem.OTHER)
-    override fun closeLinkedNotice() {
-        linkedNotice.value = null
+    override suspend fun resetIdentity(): Answer<Unit> = newKeys(null)
+
+    /** The connection stops for that, because it works with the old ones. */
+    internal suspend fun newKeys(r: Recovered?): Answer<Unit> = ask { s ->
+        s.pause { s.engine.resetKeys(r) }
+        withContext(lockThread) { showSecurity() }
+        showDevices(s)
     }
 
-    override suspend fun linkScanned(text: String): Answer<LinkOffer> = Answer.No(Problem.OTHER)
-    override suspend fun linkConfirm(same: Boolean): Answer<Unit> = Answer.No(Problem.OTHER)
+    override suspend fun removeDevice(number: Int): Answer<Unit> = ask { it.engine.removeDevice(number) }
+
+    override fun closeLinkedNotice() {
+        linkedNotice.value = null
+        val s = session ?: return
+        s.scope.launch { s.engine.closeLinkedNotice() }
+    }
+
+    private var joining: LinkToMain? = null
+
+    override suspend fun linkScanned(text: String): Answer<LinkOffer> = ask { s ->
+        joining?.cancel()
+        joining = null
+        s.engine.link(text).let {
+            joining = it
+            LinkOffer(it.deviceName, it.digits)
+        }
+    }
+
+    override suspend fun linkConfirm(same: Boolean): Answer<Unit> = ask {
+        val j = joining ?: throw LinkRefused(LinkRefused.Why.EXPIRED)
+        joining = null
+        if (same) j.confirm() else j.cancel()
+    }
 
     override suspend fun deleteAccount(): Answer<Unit> {
         val a = ask { it.engine.deleteAccount() }

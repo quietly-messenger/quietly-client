@@ -3,7 +3,9 @@ package org.quietly.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -28,7 +30,23 @@ internal class Session(val db: SqlDatabase, val store: MessageStore, val engine:
         private set
 
     /** The engine, started again if something unexpected stops it. Nothing is lost by that: everything it does is in the database. */
-    fun run() = scope.launch {
+    fun run() {
+        work = scope.launch { work() }
+    }
+
+    private var work: Job? = null
+
+    /** Does something that must not happen while the engine is at work. */
+    suspend fun pause(block: suspend () -> Unit) {
+        work?.cancelAndJoin()
+        try {
+            block()
+        } finally {
+            if (!closed) run()
+        }
+    }
+
+    private suspend fun work() {
         var failures = 0
         while (true) {
             try {

@@ -41,6 +41,13 @@ open class DesktopDevice(final override val folder: Path) : Device {
     var english = { false }
 
     override val databases = JdbcDatabase
+    override val name: String by lazy {
+        System.getenv("COMPUTERNAME") ?: System.getenv("HOSTNAME") ?: try {
+            java.net.InetAddress.getLocalHost().hostName
+        } catch (e: java.io.IOException) {
+            ""
+        }
+    }
     override val phone = false
     override val pictures = DesktopPictures
     override val addressRule = desktopAddressRule()

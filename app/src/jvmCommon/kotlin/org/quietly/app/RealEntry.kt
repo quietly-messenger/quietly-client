@@ -1,9 +1,13 @@
 package org.quietly.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.quietly.app.core.Answer
 import org.quietly.app.core.DeviceItem
@@ -16,10 +20,8 @@ import org.quietly.client.api.ApiException
 import org.quietly.client.api.Server
 import org.quietly.client.api.ServerUrl
 import org.quietly.client.crypto.CodeKind
-import org.quietly.client.crypto.RecoveryStatus
 import org.quietly.client.db.SqlDatabase
 import org.quietly.client.engine.Recovered
-import org.quietly.client.engine.RecoveryRefused
 
 /** The way in: a new account, or the old one on a new device. */
 class RealEntry internal constructor(private val core: RealCore) : Entry {
@@ -47,8 +49,6 @@ class RealEntry internal constructor(private val core: RealCore) : Entry {
             throw e
         } catch (e: Refused) {
             Answer.No(e.why)
-        } catch (e: RecoveryRefused) {
-            Answer.No(if (e.status == RecoveryStatus.REPLACED) Problem.CODE_REPLACED else Problem.CODE_OTHER_USER)
         } catch (e: Exception) {
             Answer.No(core.problem(e))
         }
@@ -95,27 +95,40 @@ class RealEntry internal constructor(private val core: RealCore) : Entry {
         }
     }
 
-    private class Offer(val server: String, val recovered: Recovered)
+    /** [server] is null on a linked computer that becomes the main device. */
+    private class Offer(val server: String?, val recovered: Recovered)
 
     private var offer: Offer? = null
 
     override suspend fun checkRecovery(server: String?, username: String?, code: String): Answer<RestoreOffer> {
-        if (server == null || username == null) return Answer.No(Problem.OTHER)
-        return at(server) { s ->
-            val r = core.entrance.checkRecovery(s, username, code)
-            offer = Offer(s.url.origin, r)
-            RestoreOffer(r.linked.map { DeviceItem(it.id, null, main = false, thisOne = false, sinceMs = it.sinceMs) }, r.oldMain)
+        fun show(server: String?, r: Recovered, me: Int? = null): RestoreOffer {
+            offer = Offer(server, r)
+            return RestoreOffer(r.linked.filter { it.id != me }.map { DeviceItem(it.id, null, main = false, thisOne = false, sinceMs = it.sinceMs) }, r.oldMain)
+        }
+        if (server == null || username == null) return core.ask { s -> show(null, s.engine.checkRecovery(code), s.engine.deviceId) }
+        return at(server) { s -> show(s.url.origin, core.entrance.checkRecovery(s, username, code)) }
+    }
+
+    override suspend fun restore(keep: Set<Int>): Answer<Unit> {
+        val o = offer ?: return Answer.No(Problem.OTHER)
+        if (o.server != null) return comeBack { db, s, r -> core.entrance.restore(db, s, r, keep) }
+        return core.ask { s ->
+            s.engine.becomeMain(o.recovered, keep)
+            offer = null
+            core.showMe(s)
         }
     }
 
-    override suspend fun restore(keep: Set<Int>) = comeBack { db, s, r -> core.entrance.restore(db, s, r, keep) }
-
     /** The server hears of the new keys from the open account, when the new code is safely stored behind the PIN. */
-    override suspend fun restoreWithNewKeys() = comeBack { db, s, r -> core.entrance.reset(db, s, r) }
+    override suspend fun restoreWithNewKeys(): Answer<Unit> {
+        val o = offer ?: return Answer.No(Problem.OTHER)
+        if (o.server != null) return comeBack { db, s, r -> core.entrance.reset(db, s, r) }
+        return core.newKeys(o.recovered).also { if (it is Answer.Ok) offer = null }
+    }
 
     private suspend fun comeBack(f: suspend (SqlDatabase, Server, Recovered) -> Unit): Answer<Unit> {
         val o = offer ?: return Answer.No(Problem.OTHER)
-        return at(o.server) { s ->
+        return at(o.server!!) { s ->
             val db = begin()
             try {
                 f(db, s, o.recovered)
@@ -127,8 +140,48 @@ class RealEntry internal constructor(private val core: RealCore) : Entry {
         }
     }
 
-    override fun waitForLink(): Flow<NewDevice> = flowOf(NewDevice.Failed(Problem.OTHER))
-    override suspend fun linkConfirm(same: Boolean) = Unit
+    @Volatile
+    private var compared: CompletableDeferred<Boolean>? = null
+
+    override fun waitForLink(server: String): Flow<NewDevice> = flow {
+        emit(NewDevice.Preparing)
+        val url = parse(server)
+        Server(url, core.device.httpEngine(url), core.now).use { s ->
+            val new = core.entrance.link(s, deviceName())
+            var begun = false
+            var done = false
+            try {
+                emit(NewDevice.Code(QrCodes.of(new.text), new.text))
+                new.waitForScan()
+                val same = CompletableDeferred<Boolean>().also { compared = it }
+                emit(NewDevice.Digits(new.digits, new.username))
+                if (!same.await()) return@use
+                begun = true
+                new.finish(begin())
+                done = true
+            } finally {
+                if (!done) withContext(NonCancellable) {
+                    new.cancel()
+                    if (begun) abandon()
+                }
+            }
+        }
+        if (compared?.isCompleted == true && compared?.getCompleted() == true) emit(NewDevice.Linked)
+    }.catch { e ->
+        if (e !is Exception) throw e
+        emit(NewDevice.Failed(if (e is Refused) e.why else core.problem(e)))
+    }.flowOn(Dispatchers.IO)
+
+    override suspend fun linkConfirm(same: Boolean) {
+        compared?.complete(same)
+    }
+
+    /** At most 64 bytes and something to read (PROTOCOL.md §12.1). */
+    private fun deviceName(): String {
+        val name = org.quietly.client.text.sanitizeForDisplay(core.device.name, keepNewlines = false).trim()
+        val end = name.indices.firstOrNull { name.substring(0, it + 1).encodeToByteArray().size > 64 } ?: name.length
+        return name.substring(0, end).trimEnd { it.isHighSurrogate() }.ifBlank { if (core.device.phone) "Phone" else "Computer" }
+    }
 
     override suspend fun finish() = withContext(core.lockThread) {
         core.appLock.finishSetup()

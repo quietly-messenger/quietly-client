@@ -167,6 +167,7 @@ internal object Schema {
               body       TEXT NOT NULL,                -- JSON without the fields that depend on the device
               ts         INTEGER NOT NULL,
               message    INTEGER REFERENCES messages ON DELETE CASCADE,
+              copy_of    INTEGER REFERENCES messages ON DELETE CASCADE,  -- for own devices: what this is a copy of
               ready      INTEGER NOT NULL DEFAULT 1,   -- 0 while its attachments are not uploaded
               due        INTEGER NOT NULL,
               created_at INTEGER NOT NULL
@@ -174,6 +175,7 @@ internal object Schema {
             """,
             "CREATE INDEX contents_by_user ON contents (user_id, id)",
             "CREATE INDEX contents_by_message ON contents (message)",
+            "CREATE INDEX contents_by_copy ON contents (copy_of)",
             "CREATE TABLE deliveries (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, session INTEGER NOT NULL, accepted INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, again INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (content, device_id, session)) WITHOUT ROWID",
             "CREATE TABLE receipts_in (content INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE, device_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (content, device_id)) WITHOUT ROWID",
             // Sealed once, sent until the server takes it. Never sealed again in the same session.
@@ -194,7 +196,7 @@ internal object Schema {
             """,
             "CREATE INDEX outbox_by_session ON outbox (session)",
             "CREATE INDEX outbox_by_content ON outbox (content)",
-            "CREATE TABLE receipts_out (user_id TEXT NOT NULL, msg_id TEXT NOT NULL, due INTEGER NOT NULL, quiet INTEGER NOT NULL, PRIMARY KEY (user_id, msg_id)) WITHOUT ROWID", // quiet: goes along with another one if it can
+            "CREATE TABLE receipts_out (user_id TEXT NOT NULL, msg_id TEXT NOT NULL, device_id INTEGER NOT NULL, due INTEGER NOT NULL, quiet INTEGER NOT NULL, PRIMARY KEY (user_id, msg_id, device_id)) WITHOUT ROWID", // device 0: all. quiet: goes along with another one if it can
             // Received in a session that is not confirmed yet.
             """
             CREATE TABLE held (
@@ -214,6 +216,7 @@ internal object Schema {
             CREATE TABLE early (
               id        INTEGER PRIMARY KEY AUTOINCREMENT,
               user_id   TEXT NOT NULL,                 -- who sent it
+              chat      TEXT NOT NULL,
               ref_user  TEXT NOT NULL,
               ref_id    TEXT NOT NULL,
               del       INTEGER NOT NULL,              -- deletions have room of their own
@@ -231,6 +234,26 @@ internal object Schema {
             "ALTER TABLE attachments ADD COLUMN moved INTEGER NOT NULL DEFAULT 0", // encrypted bytes that are up or down so far
             "ALTER TABLE attachments ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE attachments ADD COLUMN next_try INTEGER NOT NULL DEFAULT 0",
+            // Photos and files once more, for the other devices of this account (§10.2).
+            """
+            CREATE TABLE own_files (
+              content    INTEGER NOT NULL REFERENCES contents ON DELETE CASCADE,
+              position   INTEGER NOT NULL,
+              file       TEXT,
+              size       INTEGER NOT NULL,
+              enc_key    BLOB NOT NULL,
+              digest     BLOB NOT NULL,
+              write_key  BLOB NOT NULL,
+              object_id  TEXT,
+              expires_at INTEGER,
+              done       INTEGER NOT NULL DEFAULT 0,
+              tries      INTEGER NOT NULL DEFAULT 0,
+              next_try   INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (content, position)
+            ) WITHOUT ROWID
+            """,
+            // What the new device called itself. Only the main device knows it.
+            "CREATE TABLE device_names (device_id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
             // Objects that the server should delete.
             "CREATE TABLE trash (object_id TEXT PRIMARY KEY, write_key BLOB NOT NULL) WITHOUT ROWID",
         ),

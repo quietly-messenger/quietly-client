@@ -29,7 +29,10 @@ rootProject.name = "quietly-client"
 
 include(":core")
 include(":cli")
+include(":ui")
 include(":app")
 include(":dev-http")
 include(":phone-check")
 project(":phone-check").projectDir = file("tools/phone-check")
+include(":demo")
+project(":demo").projectDir = file("tools/demo")

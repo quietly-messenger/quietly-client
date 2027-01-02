@@ -13,6 +13,7 @@ import org.quietly.client.api.DeliveryTokens
 import org.quietly.client.api.QuietlyApi
 import org.quietly.client.api.Recipient
 import org.quietly.client.api.ServerUrl
+import org.quietly.client.api.loopbackHttp
 import org.quietly.client.crypto.Encoding
 import org.quietly.client.crypto.Encoding.fromB64url
 import org.quietly.client.crypto.IdentityKeys
@@ -46,7 +47,7 @@ class ClientIntegrationTest {
     fun setUp() {
         val url = System.getenv("QUIETLY_TEST_SERVER")
         assumeTrue("QUIETLY_TEST_SERVER not set", url != null)
-        server = ServerUrl.parse(url!!, allowInsecureLoopback = true)
+        server = ServerUrl.parse(url!!, loopbackHttp)
     }
 
     private fun api() = QuietlyApi(server, crypto, HttpEngines.create())

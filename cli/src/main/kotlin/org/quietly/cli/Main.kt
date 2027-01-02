@@ -9,7 +9,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.quietly.client.api.AddressRule
 import org.quietly.client.api.ApiException
+import org.quietly.client.api.HttpsOnly
 import org.quietly.client.api.QuietlyApi
 import org.quietly.client.api.ServerUrl
 import org.quietly.client.client.AppContent
@@ -54,6 +56,9 @@ private const val HELP = """Commands:
   /help                      this list
   /quit                      lock the profile and exit
 Anything else is sent to the chosen contact."""
+
+/** The command line is a development tool. A plain HTTP profile exists only if --insecure-local created it. */
+private val loopbackHttp = AddressRule { it in setOf("localhost", "127.0.0.1", "::1") }
 
 fun main(args: Array<String>) {
     useUtf8Output()
@@ -136,7 +141,7 @@ private suspend fun register(opts: Args): Int {
     val username = opts.positional.singleOrNull() ?: throw UsageException("register needs exactly one username")
     val serverText = opts.flags["--server"] ?: throw UsageException("register needs --server")
     val server = try {
-        ServerUrl.parse(serverText, allowInsecureLoopback = opts.flags.containsKey("--insecure-local"))
+        ServerUrl.parse(serverText, if (opts.flags.containsKey("--insecure-local")) loopbackHttp else HttpsOnly)
     } catch (e: IllegalArgumentException) {
         throw UsageException(e.message ?: "bad server URL")
     }
@@ -228,7 +233,7 @@ private suspend fun chat(opts: Args): Int {
     val pass = readPassphrase("Passphrase: ")
     val client = try {
         val state = store.unlock(pass)
-        val api = QuietlyApi(QuietlyClient.serverOf(state), crypto, HttpEngines.create())
+        val api = QuietlyApi(QuietlyClient.serverOf(state, loopbackHttp), crypto, HttpEngines.create())
         if (QuietlyClient.isRegistered(state)) {
             QuietlyClient.open(crypto, api, store, state)
         } else {

@@ -34,6 +34,7 @@ core/     Kotlin Multiplatform library (JVM and Android targets)
   store/    encrypted profile (ProfileState, EncryptedProfileStore, JvmProfileFile)
   client/   QuietlyClient: registration, contacts, send/receive, key maintenance, sync loop
 cli/      `quietly` command-line client (JVM)
+dev-http/ allows http://localhost in development builds of the desktop app
 app/      Compose Multiplatform UI: desktop (JVM) and Android
 native/   scripts that build libquietly_crypto from quietly-crypto
 ```
@@ -87,9 +88,20 @@ for the passphrase. Add a contact by username from the contact list.
 
 ### Against a local development server
 
-Servers must be `https://`. For development only, plain `http://` is accepted for a server on
-`localhost`/`127.0.0.1`/`::1`: pass `--insecure-local` to `quietly register`, or set
-`QUIETLY_ALLOW_INSECURE_LOCAL=1` for the desktop app. Android never allows plain HTTP.
+Servers must be `https://`. Only development builds accept plain `http://`, and only for addresses
+that are not on the internet. A release build does not contain the code that allows it, and CI
+checks that. No build has an option to ignore certificate errors.
+
+| What you test | How |
+|---|---|
+| Desktop app, server on the same computer | `QUIETLY_ALLOW_INSECURE_LOCAL=1 ./gradlew :app:run`, then `http://localhost:8080`. For a package: `./gradlew :app:packageRpm -PquietlyDev`. |
+| Phone on a USB cable (recommended) | `tools/phone-server.sh 8080`, then `http://localhost:8080` in the debug app. Nothing travels over the network. |
+| Phone over Wi-Fi | debug app, `http://` and the computer's private address, for example `http://192.168.0.7:8080` |
+| Emulator | debug app, `http://10.0.2.2:8080` |
+| TLS itself | debug app, with your own certificate authority installed on the phone |
+| Command line | `quietly register alice --server http://localhost:8080 --insecure-local` |
+
+The debug app is called "Quietly test" and installs next to a release build.
 
 The integration tests run against a real quietly-server when you point them at one:
 

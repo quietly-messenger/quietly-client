@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val quietlyDev = providers.gradleProperty("quietlyDev").isPresent
+
 kotlin {
     androidTarget {
         compilerOptions {
@@ -28,6 +30,9 @@ kotlin {
             implementation(compose.ui)
             implementation(libs.kotlinx.coroutines.core)
         }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
         }
@@ -36,6 +41,8 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
                 runtimeOnly(libs.slf4j.nop)
+                // ./gradlew :app:packageDeb -PquietlyDev makes a development package that may use http://localhost.
+                if (quietlyDev) runtimeOnly(project(":dev-http"))
             }
         }
     }
@@ -60,6 +67,10 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+        debug {
+            applicationIdSuffix = ".debug" // installs next to a release build
+            versionNameSuffix = "-test"
         }
     }
     packaging {
@@ -86,7 +97,7 @@ compose.desktop {
         jvmArgs += listOf("-Djna.library.path=${rootProject.layout.projectDirectory.dir("native/build").asFile.absolutePath}")
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Dmg, TargetFormat.Msi)
-            packageName = "quietly"
+            packageName = if (quietlyDev) "quietly-dev" else "quietly"
             packageVersion = "0.1.0"
             // Ships libquietly_crypto; Main points JNA at compose.application.resources.dir.
             appResourcesRootDir.set(layout.buildDirectory.dir("native-resources"))
@@ -99,6 +110,11 @@ val prepareDesktopNative by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("native-resources/common"))
 }
 tasks.matching { it.name.startsWith("prepareAppResources") }.configureEach { dependsOn(prepareDesktopNative) }
+// `./gradlew :app:run` is a development target; packages get the module only with -PquietlyDev.
+val devHttp by configurations.creating
+dependencies { devHttp(project(":dev-http")) }
+tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach { classpath += devHttp }
+
 tasks.matching { it.name == "run" || it.name.startsWith("package") || it.name.startsWith("createDistributable") }.configureEach {
     dependsOn(":core:buildCryptoNative")
 }

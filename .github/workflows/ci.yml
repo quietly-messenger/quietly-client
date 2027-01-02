@@ -19,7 +19,7 @@ jobs:
           java-version: "21"
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Test the core and the screens and build the desktop app
         run: ./gradlew --no-daemon :core:jvmTest :ui:jvmTest :demo:desktopTest :dev-http:test :app:desktopTest :app:createDistributable
@@ -35,7 +35,7 @@ jobs:
           java-version: "21"
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build the debug and release APKs
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug :app:assembleRelease :demo:assembleDebug
@@ -51,7 +51,7 @@ jobs:
           java-version: "21"
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
       - uses: gradle/actions/setup-gradle@v4
       - name: Allow KVM for the emulator
         run: |
@@ -59,12 +59,12 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build the tests before the emulator starts
-        run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest :core:assembleDebugAndroidTest
+        run: ./gradlew --no-daemon :phone-check:assembleDebug :phone-check:assembleDebugAndroidTest :core:assembleDebugAndroidTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Run the tests on an emulator
-        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest :core:connectedDebugAndroidTest
+        run: tools/ci/emulator.sh ./gradlew --no-daemon :phone-check:connectedDebugAndroidTest :core:connectedDebugAndroidTest :app:connectedDebugAndroidTest
       - name: Show what the tests printed
         if: always()
-        run: find tools core -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
+        run: find tools core app -path '*androidTest-results*' -name 'logcat-*.txt' -exec grep -h PhoneCheck {} + || tail -40 emulator.log
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -73,5 +73,7 @@ jobs:
             emulator.log
             core/build/outputs/androidTest-results/
             core/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            app/build/reports/androidTests/
             tools/phone-check/build/outputs/androidTest-results/
             tools/phone-check/build/reports/androidTests/

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Builds the quietly-crypto C shared library that the client loads through FFI.
 #
-# The protocol (X3DH, Double Ratchet, sealed sender, padding, request signing,
-# proof of work) is implemented exactly once, in quietly-crypto. The client
-# never re-implements it (PROTOCOL.md §3, §16.1); it links this library.
+# The protocol is implemented exactly once, in quietly-crypto. The client never
+# re-implements it; it links this library.
 #
 # Environment:
 #   QUIETLY_CRYPTO_DIR   use an existing quietly-crypto checkout instead of cloning
@@ -13,10 +12,8 @@
 #   BUILD_CRYPTO_OUT     output directory (default: native/build)
 set -euo pipefail
 
-# Pinned to quietly-crypto main at the merge of PR #1 (2027-01-01 audit fixes),
-# which adds the expected-identity parameters to quietly_session_respond (audit H1) and
-# quietly_initial_message_identity. Move this to a release tag once one exists.
-DEFAULT_REF="4021725d3e3c0a88b700b7d16e869c054509c0b3"
+# Pinned to the branch of quietly-crypto's PR #7 (protocol v2 with the linking of devices), until it is merged.
+DEFAULT_REF="c8babb34dd3057c25cbb88b1493fddaa26452c3b"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out_dir="${BUILD_CRYPTO_OUT:-$here/build}"

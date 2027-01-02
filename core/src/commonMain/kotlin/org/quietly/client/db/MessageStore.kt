@@ -252,6 +252,21 @@ class MessageStore(val db: SqlDatabase, private val nfc: (String) -> String) {
         return files
     }
 
+    fun filesOfChat(chat: String): List<String> = filesOf("message IN (SELECT id FROM messages WHERE chat = ?)", chat)
+
+    /** Removes a message that nobody else has seen, without a trace. Returns the files that the caller has to remove. */
+    fun remove(id: Long): List<String> {
+        val chat = chatOf(id)
+        val files = db.transaction {
+            val names = filesOf("message = ?", id)
+            db.execute("DELETE FROM messages WHERE id = ?", id)
+            names
+        }
+        db.checkpoint()
+        chat?.let(::changed)
+        return files
+    }
+
     private fun filesOf(where: String, arg: Any): List<String> =
         db.query("SELECT file FROM attachments WHERE file IS NOT NULL AND $where", arg) { it.text(0) }
 

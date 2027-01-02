@@ -1,0 +1,200 @@
+package org.quietly.client.engine
+
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.quietly.client.crypto.Crypto
+import org.quietly.client.db.ContactState
+import org.quietly.client.db.MessageKind
+import org.quietly.client.db.MessageRef
+import org.quietly.client.db.MessageStatus
+import org.quietly.client.db.MessageStore
+import org.quietly.client.db.Reply
+import org.quietly.client.text.sanitizeForDisplay
+import kotlin.random.Random
+
+/** What the content of a message does (PROTOCOL.md §9). The sender is authenticated when this is called. */
+internal class Contents(
+    private val ledger: Ledger,
+    private val store: MessageStore,
+    private val account: Account,
+    private val people: People,
+    private val crypto: Crypto,
+    private val now: () -> Long,
+    private val random: Random,
+    private val pointers: (List<Incoming>) -> List<org.quietly.client.db.Attachment>,
+) {
+    private val db get() = ledger.db
+
+    /** Files of deleted messages. The caller removes them after the transaction. */
+    val files = mutableListOf<String>()
+
+    /** New text or photos for the notification. */
+    val news = mutableListOf<String>()
+
+    fun receive(user: String, device: Int, c: Incoming, serverTs: Long) {
+        if (user == account.userId) return // copies from own devices come with linking
+        val person = people.find(user) ?: return
+        if (person.state == ContactState.BLOCKED) return
+        if (person.state == ContactState.REQUEST && c.type !in FROM_STRANGERS) return
+        when (c.type) {
+            Kind.TEXT, Kind.MEDIA -> message(user, c, serverTs, unconfirmed = false)
+            Kind.REACT, Kind.EDIT, Kind.DEL -> change(user, c, serverTs)
+            Kind.RECEIPT -> receipt(user, device, c)
+            Kind.HELLO -> {
+                val token = c.bytes("tok", 32)
+                val version = c.number("ver")
+                if (token != null && version != null && version > 0) people.token(user, token, version)
+            }
+            Kind.IDENT, Kind.ACK, Kind.RESET -> {}
+            else -> if (c.show && c.id != null) {
+                store.add(user, MessageRef(user, c.id), MessageKind.UNSUPPORTED, null, time(c.ts, serverTs), serverTs)
+                news += user
+            }
+        }
+    }
+
+    /** Shown for a message in a session that was never confirmed: no receipt, no download, no links. */
+    fun showUnconfirmed(user: String, c: Incoming, serverTs: Long): Long? {
+        val person = people.find(user) ?: return null
+        if (person.state == ContactState.BLOCKED) return null
+        return message(user, c, serverTs, unconfirmed = true)
+    }
+
+    fun confirm(user: String, message: Long, c: Incoming) {
+        db.execute("UPDATE messages SET unconfirmed = 0 WHERE id = ?", message)
+        if (people.find(user)?.state == ContactState.ACCEPTED && c.id != null) owe(user, c.id)
+        store.changed(user)
+    }
+
+    private fun message(user: String, c: Incoming, serverTs: Long, unconfirmed: Boolean): Long? {
+        val id = c.id ?: return null
+        val text = c.text("b")?.let { sanitizeForDisplay(it) }
+        if (text != null && !textFits(text)) return null
+        val attachments = if (c.type == Kind.MEDIA) pointers(c.inners("att")) else emptyList()
+        if (c.type == Kind.TEXT && text.isNullOrBlank() || c.type == Kind.MEDIA && attachments.isEmpty()) return null
+        val reply = c.ref("re")?.takeIf { it.sender == user || it.sender == account.userId }
+            ?.let { Reply(it, take(sanitizeForDisplay(c.inner("re")?.text("q").orEmpty()), Limits.QUOTE)) }
+        val ref = MessageRef(user, id)
+        val row = store.add(user, ref, if (c.type == Kind.MEDIA) MessageKind.MEDIA else MessageKind.TEXT, text, time(c.ts, serverTs), serverTs, MessageStatus.NONE, reply, attachments)
+        if (row != null) {
+            if (unconfirmed) db.execute("UPDATE messages SET unconfirmed = 1 WHERE id = ?", row)
+            news += user
+            early(ref)
+        }
+        // A repeat in another session gets a receipt again, because the first one may be lost.
+        if (!unconfirmed && people.find(user)?.state == ContactState.ACCEPTED) owe(user, id)
+        return row
+    }
+
+    /** The sender's clock, unless it is ahead of the server's. */
+    private fun time(ts: Long, serverTs: Long) = if (ts <= 0 || ts > serverTs + 5 * MINUTE) serverTs else ts
+
+    private fun owe(user: String, id: String) {
+        db.execute("INSERT OR IGNORE INTO receipts_out (user_id, msg_id, due) VALUES (?, ?, ?)", user, id, now() + random.nextLong(Rules.RECEIPT_DELAY))
+    }
+
+    /** After accepting a request: everything that came so far gets its receipt. */
+    fun oweAll(user: String) {
+        val ids = db.query("SELECT msg_id FROM messages WHERE chat = ? AND sender = ? AND kind <= ? AND unconfirmed = 0", user, user, MessageKind.MEDIA.ordinal) { it.text(0) }
+        for (i in ids) owe(user, i)
+    }
+
+    /** The edit, deletion or reaction of a message, which may not have arrived yet. */
+    private fun change(user: String, c: Incoming, serverTs: Long) {
+        val ref = c.ref("to") ?: return
+        if (ref.sender != user && ref.sender != account.userId) return
+        if (ref.sender != user && c.type != Kind.REACT) return // only one's own messages
+        val m = store.message(ref)
+        if (m == null) {
+            if (db.query("SELECT 1 FROM messages WHERE sender = ? AND msg_id = ?", ref.sender, ref.id) { true }.isNotEmpty()) return
+            keep(user, ref, c, serverTs)
+            return
+        }
+        if (m.chat != user || m.deleted) return
+        when (c.type) {
+            Kind.REACT -> {
+                val emoji = c.text("e")
+                if (emoji == null && !c.isNull("e")) return
+                if (emoji != null && (emoji.isEmpty() || emoji.encodeToByteArray().size > Limits.EMOJI_BYTES || sanitizeForDisplay(emoji.replace("\u200d", "")) != emoji.replace("\u200d", ""))) return
+                store.react(m.id, user, emoji, minOf(c.ts, serverTs + 5 * MINUTE))
+            }
+            Kind.EDIT -> {
+                val text = c.text("b")?.let { sanitizeForDisplay(it) } ?: return
+                val rev = c.number("rev") ?: return
+                if (!textFits(text) || m.kind == MessageKind.TEXT && text.isBlank()) return
+                if (serverTs - m.serverAtMs > Rules.EDIT_WINDOW || rev !in 1..Limits.EDITS) return
+                val current = store.editRevision(m.id)
+                if (rev < current || rev.toInt() == current && !larger(text, m.body.orEmpty())) return
+                store.edit(m.id, rev.toInt(), text, time(c.ts, serverTs))
+            }
+            Kind.DEL -> files += store.erase(m.id)
+        }
+    }
+
+    private fun larger(a: String, b: String): Boolean {
+        val x = crypto.sha256(a.encodeToByteArray())
+        val y = crypto.sha256(b.encodeToByteArray())
+        for (i in x.indices) if (x[i] != y[i]) return (x[i].toInt() and 0xff) > (y[i].toInt() and 0xff)
+        return false
+    }
+
+    private fun keep(user: String, ref: MessageRef, c: Incoming, serverTs: Long) {
+        db.execute("INSERT INTO early (user_id, ref_user, ref_id, content, server_ts, at) VALUES (?, ?, ?, ?, ?, ?)", user, ref.sender, ref.id, c.toString().encodeToByteArray(), serverTs, now())
+        db.execute("DELETE FROM early WHERE user_id = ? AND id NOT IN (SELECT id FROM early WHERE user_id = ? ORDER BY id DESC LIMIT ?)", user, user, Rules.EARLY_MAX)
+    }
+
+    private fun early(ref: MessageRef) {
+        val waiting = db.query("SELECT id, user_id, content, server_ts FROM early WHERE ref_user = ? AND ref_id = ? ORDER BY id", ref.sender, ref.id) {
+            Triple(it.long(0), it.text(1), it.blob(2)) to it.long(3)
+        }
+        for ((w, ts) in waiting) {
+            db.execute("DELETE FROM early WHERE id = ?", w.first)
+            Incoming.parse(w.third)?.let { change(w.second, it, ts) }
+        }
+    }
+
+    private fun receipt(user: String, device: Int, c: Incoming) {
+        if (c.text("k") != "dlv") return
+        for (id in c.texts("ids").take(Limits.RECEIPT_IDS)) {
+            val rows = db.query("SELECT id, message FROM contents WHERE user_id = ? AND msg_id = ? AND kind IN ('${Kind.TEXT}', '${Kind.MEDIA}')", user, id) { it.long(0) to it.isNull(1) }
+            for ((content, _) in rows) db.execute("INSERT OR IGNORE INTO receipts_in (content, device_id) VALUES (?, ?)", content, device)
+            val m = store.message(MessageRef(account.userId!!, id)) ?: continue
+            if (m.chat == user) store.advance(m.id, MessageStatus.DELIVERED)
+        }
+    }
+
+    /** Receipts that are due, in batches, each as content of its own. Returns when the next ones are. */
+    fun sendReceipts(): Long? = db.transaction {
+        val due = db.query("SELECT user_id, msg_id FROM receipts_out WHERE due <= ? ORDER BY due", now()) { it.text(0) to it.text(1) }
+        for ((user, pairs) in due.groupBy { it.first }) {
+            val person = people.find(user)
+            if (person?.state == ContactState.ACCEPTED && !person.stopped) {
+                for (ids in pairs.map { it.second }.chunked(Limits.RECEIPT_IDS)) {
+                    val body = buildJsonObject {
+                        put("k", "dlv")
+                        put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                    }
+                    ledger.addContent(user, Kind.RECEIPT, newId(crypto), body.toString(), now(), now())
+                }
+            }
+            db.execute("DELETE FROM receipts_out WHERE user_id = ? AND due <= ?", user, now())
+        }
+        db.query("SELECT min(due) FROM receipts_out") { if (it.isNull(0)) null else it.long(0) }.single()
+    }
+
+    /** Many receipts at once would show when the phone was unlocked, so they are spread. */
+    fun spreadReceipts() {
+        val many = db.query("SELECT user_id, msg_id FROM receipts_out") { it.text(0) to it.text(1) }
+        if (many.size <= FEW) return
+        for ((user, ids) in many.groupBy { it.first }) {
+            val at = now() + random.nextLong(Rules.RECEIPT_SPREAD)
+            for ((_, id) in ids) db.execute("UPDATE receipts_out SET due = ? WHERE user_id = ? AND msg_id = ?", at, user, id)
+        }
+    }
+
+    companion object {
+        val NEEDS_CONFIRMATION = setOf(Kind.HELLO, Kind.IDENT)
+        private val FROM_STRANGERS = setOf(Kind.TEXT, Kind.HELLO, Kind.DEL)
+        private const val FEW = 5
+    }
+}

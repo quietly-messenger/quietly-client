@@ -24,11 +24,4 @@ class EncodingTest {
         assertFalse(Encoding.isCanonicalUuid("../../v1/messages"))
         assertTrue(Encoding.isCanonicalUuid(u))
     }
-
-    @Test
-    fun constantTimeEquality() {
-        assertTrue(constantTimeEquals(byteArrayOf(1, 2), byteArrayOf(1, 2)))
-        assertFalse(constantTimeEquals(byteArrayOf(1, 2), byteArrayOf(1, 3)))
-        assertFalse(constantTimeEquals(byteArrayOf(1), byteArrayOf(1, 2)))
-    }
 }

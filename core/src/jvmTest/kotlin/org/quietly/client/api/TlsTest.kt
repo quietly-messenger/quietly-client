@@ -4,7 +4,6 @@ import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsParameters
 import com.sun.net.httpserver.HttpsServer
 import kotlinx.coroutines.runBlocking
-import org.quietly.client.crypto.JnaQuietlyCrypto
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -18,8 +17,6 @@ import kotlin.test.assertFails
 
 /** PROTOCOL.md §1 requires TLS 1.3; the desktop engine must speak it and refuse anything older. */
 class TlsTest {
-    private val crypto = JnaQuietlyCrypto.load()
-
     private fun keystore(): Pair<File, CharArray> {
         val dir = Files.createTempDirectory("tls").toFile()
         val ks = File(dir, "ks.p12")
@@ -46,7 +43,7 @@ class TlsTest {
             }
         }
         server.createContext("/") { ex ->
-            val body = """{"v":"quietly/1","algorithm":"sha256-leading-zero-bits","difficulty":1,"window_ms":1}""".encodeToByteArray()
+            val body = """{"v":"quietly/2","registration":"open","pow":{"challenge":"AAAA","bits":1}}""".encodeToByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
         }
@@ -63,8 +60,8 @@ class TlsTest {
     @Test
     fun speaksTls13() = serve("TLSv1.3") { port, trust ->
         runBlocking {
-            QuietlyApi(ServerUrl.parse("https://localhost:$port"), crypto, HttpEngines.create(trust)).use {
-                assertEquals(1, it.powParams().difficulty)
+            Server(ServerUrl.parse("https://localhost:$port"), HttpEngines.create(trust), System::currentTimeMillis).use {
+                assertEquals(1, it.info().pow.bits)
             }
         }
     }
@@ -73,7 +70,7 @@ class TlsTest {
     fun refusesTls12() = serve("TLSv1.2") { port, trust ->
         runBlocking<Unit> {
             assertFails {
-                QuietlyApi(ServerUrl.parse("https://localhost:$port"), crypto, HttpEngines.create(trust)).use { it.powParams() }
+                Server(ServerUrl.parse("https://localhost:$port"), HttpEngines.create(trust), System::currentTimeMillis).use { it.info() }
             }
         }
     }
